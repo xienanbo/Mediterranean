@@ -1,0 +1,1174 @@
+//! SQLite adapter: hosts and known-hosts persistence.
+
+use std::path::Path;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use domain::{
+    AlertDelivery, AlertRecord, AlertRule, AuthMethod, CloudAccount, CloudCostItem,
+    CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost, NotificationChannel,
+    RegistrySource, ServiceInstance,
+};
+use ports::{AlertStore, CloudStore, HostRepository, KnownHostsStore, PortError, RegistryStore};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{Row, SqlitePool};
+
+pub struct SqliteStore {
+    pool: SqlitePool,
+}
+
+impl SqliteStore {
+    pub async fn connect(path: &Path) -> Result<Self, PortError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PortError::Storage(format!("create data dir: {e}")))?;
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect_with(options)
+            .await
+            .map_err(|e| PortError::Storage(format!("open sqlite db: {e}")))?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS hosts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                address TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                username TEXT NOT NULL,
+                auth_json TEXT NOT NULL,
+                tags_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS known_hosts (
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (host, port)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS cloud_accounts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                provider TEXT NOT NULL,
+                access_key_id TEXT NOT NULL,
+                regions_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS cloud_instances (
+                account_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                instance_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                region TEXT NOT NULL,
+                zone TEXT,
+                instance_type TEXT,
+                status TEXT NOT NULL,
+                public_ip TEXT,
+                private_ip TEXT,
+                os_name TEXT,
+                tags_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, instance_id)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS cloud_costs (
+                account_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                period TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                total REAL NOT NULL,
+                by_product_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, period)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS cloud_resources (
+                account_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                region TEXT NOT NULL,
+                status TEXT,
+                data_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, resource_type, resource_id)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS registry_sources (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                provider TEXT NOT NULL,
+                server_url TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                username TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS registry_service_instances (
+                registry_id TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                service TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                healthy INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                weight REAL,
+                cluster TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (registry_id, namespace, group_name, service, ip, port)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS notification_channels (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                url TEXT NOT NULL,
+                has_secret INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS alert_rules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                event_types_json TEXT NOT NULL,
+                channel_ids_json TEXT NOT NULL,
+                cooldown_seconds INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS alerts (
+                id TEXT PRIMARY KEY,
+                rule_id TEXT,
+                rule_name TEXT,
+                event_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                dedup_key TEXT NOT NULL,
+                deliveries_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS alert_cooldowns (
+                rule_id TEXT NOT NULL,
+                dedup_key TEXT NOT NULL,
+                last_sent_at TEXT NOT NULL,
+                PRIMARY KEY (rule_id, dedup_key)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        Ok(Self { pool })
+    }
+
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+}
+
+fn storage_err(err: sqlx::Error) -> PortError {
+    PortError::Storage(err.to_string())
+}
+
+fn row_to_host(row: &sqlx::sqlite::SqliteRow) -> Result<Host, PortError> {
+    let auth_json: String = row.try_get("auth_json").map_err(storage_err)?;
+    let tags_json: String = row.try_get("tags_json").map_err(storage_err)?;
+    let created_raw: String = row.try_get("created_at").map_err(storage_err)?;
+    let updated_raw: String = row.try_get("updated_at").map_err(storage_err)?;
+    let auth: AuthMethod = serde_json::from_str(&auth_json)
+        .map_err(|e| PortError::Storage(format!("decode host auth: {e}")))?;
+    let tags: Vec<String> = serde_json::from_str(&tags_json)
+        .map_err(|e| PortError::Storage(format!("decode host tags: {e}")))?;
+    let created_at = parse_time(&created_raw)?;
+    let updated_at = parse_time(&updated_raw)?;
+    Ok(Host {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        address: row.try_get("address").map_err(storage_err)?,
+        port: row.try_get::<i64, _>("port").map_err(storage_err)? as u16,
+        username: row.try_get("username").map_err(storage_err)?,
+        auth,
+        tags,
+        created_at,
+        updated_at,
+    })
+}
+
+fn parse_time(raw: &str) -> Result<DateTime<Utc>, PortError> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| PortError::Storage(format!("parse timestamp '{raw}': {e}")))
+}
+
+#[async_trait]
+impl HostRepository for SqliteStore {
+    async fn list(&self) -> Result<Vec<Host>, PortError> {
+        let rows = sqlx::query("SELECT * FROM hosts ORDER BY name")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_host).collect()
+    }
+
+    async fn get(&self, id: &str) -> Result<Option<Host>, PortError> {
+        let row = sqlx::query("SELECT * FROM hosts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_host).transpose()
+    }
+
+    async fn find_by_name(&self, name: &str) -> Result<Option<Host>, PortError> {
+        let row = sqlx::query("SELECT * FROM hosts WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_host).transpose()
+    }
+
+    async fn save(&self, host: &Host) -> Result<(), PortError> {
+        let auth_json = serde_json::to_string(&host.auth)
+            .map_err(|e| PortError::Storage(format!("encode host auth: {e}")))?;
+        let tags_json = serde_json::to_string(&host.tags)
+            .map_err(|e| PortError::Storage(format!("encode host tags: {e}")))?;
+        sqlx::query(
+            "INSERT INTO hosts (id, name, address, port, username, auth_json, tags_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                address = excluded.address,
+                port = excluded.port,
+                username = excluded.username,
+                auth_json = excluded.auth_json,
+                tags_json = excluded.tags_json,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&host.id)
+        .bind(&host.name)
+        .bind(&host.address)
+        .bind(host.port as i64)
+        .bind(&host.username)
+        .bind(&auth_json)
+        .bind(&tags_json)
+        .bind(host.created_at.to_rfc3339())
+        .bind(host.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn delete(&self, id: &str) -> Result<bool, PortError> {
+        let result = sqlx::query("DELETE FROM hosts WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+#[async_trait]
+impl KnownHostsStore for SqliteStore {
+    async fn get_fingerprint(&self, host: &str, port: u16) -> Result<Option<String>, PortError> {
+        let row = sqlx::query("SELECT fingerprint FROM known_hosts WHERE host = ? AND port = ?")
+            .bind(host)
+            .bind(port as i64)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        match row {
+            Some(row) => Ok(Some(row.try_get("fingerprint").map_err(storage_err)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn save_fingerprint(
+        &self,
+        host: &str,
+        port: u16,
+        fingerprint: &str,
+    ) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO known_hosts (host, port, fingerprint, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(host, port) DO UPDATE SET
+                fingerprint = excluded.fingerprint,
+                updated_at = excluded.updated_at",
+        )
+        .bind(host)
+        .bind(port as i64)
+        .bind(fingerprint)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list(&self) -> Result<Vec<KnownHost>, PortError> {
+        let rows = sqlx::query("SELECT host, port, fingerprint, updated_at FROM known_hosts ORDER BY host, port")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        let mut result = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let updated_raw: String = row.try_get("updated_at").map_err(storage_err)?;
+            result.push(KnownHost {
+                host: row.try_get("host").map_err(storage_err)?,
+                port: row.try_get::<i64, _>("port").map_err(storage_err)? as u16,
+                fingerprint: row.try_get("fingerprint").map_err(storage_err)?,
+                updated_at: parse_time(&updated_raw)?,
+            });
+        }
+        Ok(result)
+    }
+
+    async fn delete(&self, host: &str, port: u16) -> Result<bool, PortError> {
+        let result = sqlx::query("DELETE FROM known_hosts WHERE host = ? AND port = ?")
+            .bind(host)
+            .bind(port as i64)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+
+fn row_to_account(row: &sqlx::sqlite::SqliteRow) -> Result<CloudAccount, PortError> {
+    let regions_raw: String = row.try_get("regions_json").map_err(storage_err)?;
+    let regions: Vec<String> = serde_json::from_str(&regions_raw)
+        .map_err(|e| PortError::Storage(format!("decode account regions: {e}")))?;
+    let created_raw: String = row.try_get("created_at").map_err(storage_err)?;
+    let updated_raw: String = row.try_get("updated_at").map_err(storage_err)?;
+    Ok(CloudAccount {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        provider: row.try_get("provider").map_err(storage_err)?,
+        access_key_id: row.try_get("access_key_id").map_err(storage_err)?,
+        regions,
+        created_at: parse_time(&created_raw)?,
+        updated_at: parse_time(&updated_raw)?,
+    })
+}
+
+fn row_to_instance(row: &sqlx::sqlite::SqliteRow) -> Result<CloudInstance, PortError> {    let tags_raw: String = row.try_get("tags_json").map_err(storage_err)?;
+    let tags = serde_json::from_str(&tags_raw)
+        .map_err(|e| PortError::Storage(format!("decode instance tags: {e}")))?;
+    let fetched_raw: String = row.try_get("fetched_at").map_err(storage_err)?;
+    Ok(CloudInstance {
+        provider: row.try_get("provider").map_err(storage_err)?,
+        account_id: row.try_get("account_id").map_err(storage_err)?,
+        instance_id: row.try_get("instance_id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        region: row.try_get("region").map_err(storage_err)?,
+        zone: row.try_get("zone").map_err(storage_err)?,
+        instance_type: row.try_get("instance_type").map_err(storage_err)?,
+        status: row.try_get("status").map_err(storage_err)?,
+        public_ip: row.try_get("public_ip").map_err(storage_err)?,
+        private_ip: row.try_get("private_ip").map_err(storage_err)?,
+        os_name: row.try_get("os_name").map_err(storage_err)?,
+        tags,
+        fetched_at: parse_time(&fetched_raw)?,
+    })
+}
+
+fn row_to_resource(row: &sqlx::sqlite::SqliteRow) -> Result<CloudResource, PortError> {
+    let data_raw: String = row.try_get("data_json").map_err(storage_err)?;
+    let data: serde_json::Value = serde_json::from_str(&data_raw)
+        .map_err(|e| PortError::Storage(format!("decode resource data: {e}")))?;
+    let fetched_raw: String = row.try_get("fetched_at").map_err(storage_err)?;
+    Ok(CloudResource {
+        provider: row.try_get("provider").map_err(storage_err)?,
+        account_id: row.try_get("account_id").map_err(storage_err)?,
+        resource_type: row.try_get("resource_type").map_err(storage_err)?,
+        resource_id: row.try_get("resource_id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        region: row.try_get("region").map_err(storage_err)?,
+        status: row.try_get("status").map_err(storage_err)?,
+        data,
+        fetched_at: parse_time(&fetched_raw)?,
+    })
+}
+
+#[async_trait]
+impl CloudStore for SqliteStore {
+    async fn list_accounts(&self) -> Result<Vec<CloudAccount>, PortError> {
+        let rows = sqlx::query("SELECT * FROM cloud_accounts ORDER BY name")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_account).collect()
+    }
+
+    async fn get_account(&self, id: &str) -> Result<Option<CloudAccount>, PortError> {
+        let row = sqlx::query("SELECT * FROM cloud_accounts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_account).transpose()
+    }
+
+    async fn find_account_by_name(&self, name: &str) -> Result<Option<CloudAccount>, PortError> {
+        let row = sqlx::query("SELECT * FROM cloud_accounts WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_account).transpose()
+    }
+
+    async fn save_account(&self, account: &CloudAccount) -> Result<(), PortError> {
+        let regions_json = serde_json::to_string(&account.regions)
+            .map_err(|e| PortError::Storage(format!("encode account regions: {e}")))?;
+        sqlx::query(
+            "INSERT INTO cloud_accounts (id, name, provider, access_key_id, regions_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                provider = excluded.provider,
+                access_key_id = excluded.access_key_id,
+                regions_json = excluded.regions_json,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&account.id)
+        .bind(&account.name)
+        .bind(&account.provider)
+        .bind(&account.access_key_id)
+        .bind(&regions_json)
+        .bind(account.created_at.to_rfc3339())
+        .bind(account.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn delete_account(&self, id: &str) -> Result<bool, PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM cloud_instances WHERE account_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        sqlx::query("DELETE FROM cloud_costs WHERE account_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        sqlx::query("DELETE FROM cloud_resources WHERE account_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        let result = sqlx::query("DELETE FROM cloud_accounts WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn replace_instances(
+        &self,
+        account_id: &str,
+        instances: &[CloudInstance],
+    ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM cloud_instances WHERE account_id = ?")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        for instance in instances {
+            let tags_json = serde_json::to_string(&instance.tags)
+                .map_err(|e| PortError::Storage(format!("encode instance tags: {e}")))?;
+            sqlx::query(
+                "INSERT OR REPLACE INTO cloud_instances
+                 (account_id, provider, instance_id, name, region, zone, instance_type, status,
+                  public_ip, private_ip, os_name, tags_json, fetched_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&instance.account_id)
+            .bind(&instance.provider)
+            .bind(&instance.instance_id)
+            .bind(&instance.name)
+            .bind(&instance.region)
+            .bind(&instance.zone)
+            .bind(&instance.instance_type)
+            .bind(&instance.status)
+            .bind(&instance.public_ip)
+            .bind(&instance.private_ip)
+            .bind(&instance.os_name)
+            .bind(&tags_json)
+            .bind(instance.fetched_at.to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_instances(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<CloudInstance>, PortError> {
+        let rows = match account_id {
+            Some(account_id) => {
+                sqlx::query("SELECT * FROM cloud_instances WHERE account_id = ? ORDER BY name")
+                    .bind(account_id)
+                    .fetch_all(&self.pool)
+                    .await
+            }
+            None => {
+                sqlx::query("SELECT * FROM cloud_instances ORDER BY account_id, name")
+                    .fetch_all(&self.pool)
+                    .await
+            }
+        }
+        .map_err(storage_err)?;
+        rows.iter().map(row_to_instance).collect()
+    }
+
+    async fn replace_resources(
+        &self,
+        account_id: &str,
+        resources: &[CloudResource],
+    ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM cloud_resources WHERE account_id = ?")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        for resource in resources {
+            let data_json = serde_json::to_string(&resource.data)
+                .map_err(|e| PortError::Storage(format!("encode resource data: {e}")))?;
+            sqlx::query(
+                "INSERT OR REPLACE INTO cloud_resources
+                 (account_id, provider, resource_type, resource_id, name, region, status, data_json, fetched_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&resource.account_id)
+            .bind(&resource.provider)
+            .bind(&resource.resource_type)
+            .bind(&resource.resource_id)
+            .bind(&resource.name)
+            .bind(&resource.region)
+            .bind(&resource.status)
+            .bind(&data_json)
+            .bind(resource.fetched_at.to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_resources(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<CloudResource>, PortError> {
+        let rows = match account_id {
+            Some(account_id) => {
+                sqlx::query(
+                    "SELECT * FROM cloud_resources WHERE account_id = ? ORDER BY resource_type, name",
+                )
+                .bind(account_id)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query("SELECT * FROM cloud_resources ORDER BY account_id, resource_type, name")
+                    .fetch_all(&self.pool)
+                    .await
+            }
+        }
+        .map_err(storage_err)?;
+        rows.iter().map(row_to_resource).collect()
+    }
+
+    async fn save_cost(
+        &self,
+        account_id: &str,
+        cost: &CloudCostRecord,
+    ) -> Result<(), PortError> {
+        let by_product_json = serde_json::to_string(&cost.by_product)
+            .map_err(|e| PortError::Storage(format!("encode cost items: {e}")))?;
+        sqlx::query(
+            "INSERT INTO cloud_costs (account_id, provider, period, currency, total, by_product_json, fetched_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(account_id, period) DO UPDATE SET
+                provider = excluded.provider,
+                currency = excluded.currency,
+                total = excluded.total,
+                by_product_json = excluded.by_product_json,
+                fetched_at = excluded.fetched_at",
+        )
+        .bind(account_id)
+        .bind(&cost.provider)
+        .bind(&cost.period)
+        .bind(&cost.currency)
+        .bind(cost.total)
+        .bind(&by_product_json)
+        .bind(cost.fetched_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn get_cost(
+        &self,
+        account_id: &str,
+        period: &str,
+    ) -> Result<Option<CloudCostRecord>, PortError> {
+        let row = sqlx::query("SELECT * FROM cloud_costs WHERE account_id = ? AND period = ?")
+            .bind(account_id)
+            .bind(period)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        match row {
+            None => Ok(None),
+            Some(row) => {
+                let items_raw: String = row.try_get("by_product_json").map_err(storage_err)?;
+                let by_product: Vec<CloudCostItem> = serde_json::from_str(&items_raw)
+                    .map_err(|e| PortError::Storage(format!("decode cost items: {e}")))?;
+                let fetched_raw: String = row.try_get("fetched_at").map_err(storage_err)?;
+                Ok(Some(CloudCostRecord {
+                    account_id: row.try_get("account_id").map_err(storage_err)?,
+                    provider: row.try_get("provider").map_err(storage_err)?,
+                    period: row.try_get("period").map_err(storage_err)?,
+                    currency: row.try_get("currency").map_err(storage_err)?,
+                    total: row.try_get("total").map_err(storage_err)?,
+                    by_product,
+                    fetched_at: parse_time(&fetched_raw)?,
+                }))
+            }
+        }
+    }
+}
+
+
+fn row_to_registry_source(row: &sqlx::sqlite::SqliteRow) -> Result<RegistrySource, PortError> {
+    let created_raw: String = row.try_get("created_at").map_err(storage_err)?;
+    let updated_raw: String = row.try_get("updated_at").map_err(storage_err)?;
+    Ok(RegistrySource {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        provider: row.try_get("provider").map_err(storage_err)?,
+        server_url: row.try_get("server_url").map_err(storage_err)?,
+        namespace: row.try_get("namespace").map_err(storage_err)?,
+        group: row.try_get("group_name").map_err(storage_err)?,
+        username: row.try_get("username").map_err(storage_err)?,
+        created_at: parse_time(&created_raw)?,
+        updated_at: parse_time(&updated_raw)?,
+    })
+}
+
+fn row_to_service_instance(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<ServiceInstance, PortError> {
+    let metadata_raw: String = row.try_get("metadata_json").map_err(storage_err)?;
+    let metadata = serde_json::from_str(&metadata_raw)
+        .map_err(|e| PortError::Storage(format!("decode instance metadata: {e}")))?;
+    let fetched_raw: String = row.try_get("fetched_at").map_err(storage_err)?;
+    let healthy_int: i64 = row.try_get("healthy").map_err(storage_err)?;
+    let enabled_int: i64 = row.try_get("enabled").map_err(storage_err)?;
+    Ok(ServiceInstance {
+        registry_id: row.try_get("registry_id").map_err(storage_err)?,
+        namespace: row.try_get("namespace").map_err(storage_err)?,
+        group: row.try_get("group_name").map_err(storage_err)?,
+        service: row.try_get("service").map_err(storage_err)?,
+        ip: row.try_get("ip").map_err(storage_err)?,
+        port: row.try_get::<i64, _>("port").map_err(storage_err)? as u16,
+        healthy: healthy_int != 0,
+        enabled: enabled_int != 0,
+        weight: row.try_get("weight").map_err(storage_err)?,
+        cluster: row.try_get("cluster").map_err(storage_err)?,
+        metadata,
+        fetched_at: parse_time(&fetched_raw)?,
+    })
+}
+
+#[async_trait]
+impl RegistryStore for SqliteStore {
+    async fn list_sources(&self) -> Result<Vec<RegistrySource>, PortError> {
+        let rows = sqlx::query("SELECT * FROM registry_sources ORDER BY name")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_registry_source).collect()
+    }
+
+    async fn get_source(&self, id: &str) -> Result<Option<RegistrySource>, PortError> {
+        let row = sqlx::query("SELECT * FROM registry_sources WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_registry_source).transpose()
+    }
+
+    async fn find_source_by_name(&self, name: &str) -> Result<Option<RegistrySource>, PortError> {
+        let row = sqlx::query("SELECT * FROM registry_sources WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_registry_source).transpose()
+    }
+
+    async fn save_source(&self, source: &RegistrySource) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO registry_sources
+                (id, name, provider, server_url, namespace, group_name, username, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                provider = excluded.provider,
+                server_url = excluded.server_url,
+                namespace = excluded.namespace,
+                group_name = excluded.group_name,
+                username = excluded.username,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&source.id)
+        .bind(&source.name)
+        .bind(&source.provider)
+        .bind(&source.server_url)
+        .bind(&source.namespace)
+        .bind(&source.group)
+        .bind(&source.username)
+        .bind(source.created_at.to_rfc3339())
+        .bind(source.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn delete_source(&self, id: &str) -> Result<bool, PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM registry_service_instances WHERE registry_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        let result = sqlx::query("DELETE FROM registry_sources WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn replace_instances(
+        &self,
+        registry_id: &str,
+        instances: &[ServiceInstance],
+    ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM registry_service_instances WHERE registry_id = ?")
+            .bind(registry_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        for instance in instances {
+            let metadata_json = serde_json::to_string(&instance.metadata)
+                .map_err(|e| PortError::Storage(format!("encode instance metadata: {e}")))?;
+            sqlx::query(
+                "INSERT OR REPLACE INTO registry_service_instances
+                 (registry_id, namespace, group_name, service, ip, port, healthy, enabled, weight, cluster, metadata_json, fetched_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&instance.registry_id)
+            .bind(&instance.namespace)
+            .bind(&instance.group)
+            .bind(&instance.service)
+            .bind(&instance.ip)
+            .bind(instance.port as i64)
+            .bind(if instance.healthy { 1i64 } else { 0i64 })
+            .bind(if instance.enabled { 1i64 } else { 0i64 })
+            .bind(instance.weight)
+            .bind(&instance.cluster)
+            .bind(&metadata_json)
+            .bind(instance.fetched_at.to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_instances(
+        &self,
+        registry_id: Option<&str>,
+    ) -> Result<Vec<ServiceInstance>, PortError> {
+        let rows = match registry_id {
+            Some(id) => {
+                sqlx::query(
+                    "SELECT * FROM registry_service_instances WHERE registry_id = ? ORDER BY service, ip, port",
+                )
+                .bind(id)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT * FROM registry_service_instances ORDER BY registry_id, service, ip, port",
+                )
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
+        .map_err(storage_err)?;
+        rows.iter().map(row_to_service_instance).collect()
+    }
+}
+
+
+fn row_to_channel(row: &sqlx::sqlite::SqliteRow) -> Result<NotificationChannel, PortError> {
+    let created_raw: String = row.try_get("created_at").map_err(storage_err)?;
+    let updated_raw: String = row.try_get("updated_at").map_err(storage_err)?;
+    let has_secret_int: i64 = row.try_get("has_secret").map_err(storage_err)?;
+    Ok(NotificationChannel {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        kind: row.try_get("kind").map_err(storage_err)?,
+        url: row.try_get("url").map_err(storage_err)?,
+        has_secret: has_secret_int != 0,
+        created_at: parse_time(&created_raw)?,
+        updated_at: parse_time(&updated_raw)?,
+    })
+}
+
+fn row_to_rule(row: &sqlx::sqlite::SqliteRow) -> Result<AlertRule, PortError> {
+    let event_types_raw: String = row.try_get("event_types_json").map_err(storage_err)?;
+    let channel_ids_raw: String = row.try_get("channel_ids_json").map_err(storage_err)?;
+    let event_types = serde_json::from_str(&event_types_raw)
+        .map_err(|e| PortError::Storage(format!("decode rule event types: {e}")))?;
+    let channel_ids = serde_json::from_str(&channel_ids_raw)
+        .map_err(|e| PortError::Storage(format!("decode rule channel ids: {e}")))?;
+    let created_raw: String = row.try_get("created_at").map_err(storage_err)?;
+    let updated_raw: String = row.try_get("updated_at").map_err(storage_err)?;
+    let enabled_int: i64 = row.try_get("enabled").map_err(storage_err)?;
+    let cooldown: i64 = row.try_get("cooldown_seconds").map_err(storage_err)?;
+    Ok(AlertRule {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        event_types,
+        channel_ids,
+        cooldown_seconds: cooldown.max(0) as u64,
+        enabled: enabled_int != 0,
+        created_at: parse_time(&created_raw)?,
+        updated_at: parse_time(&updated_raw)?,
+    })
+}
+
+fn row_to_alert(row: &sqlx::sqlite::SqliteRow) -> Result<AlertRecord, PortError> {
+    let deliveries_raw: String = row.try_get("deliveries_json").map_err(storage_err)?;
+    let deliveries: Vec<AlertDelivery> = serde_json::from_str(&deliveries_raw)
+        .map_err(|e| PortError::Storage(format!("decode alert deliveries: {e}")))?;
+    let created_raw: String = row.try_get("created_at").map_err(storage_err)?;
+    Ok(AlertRecord {
+        id: row.try_get("id").map_err(storage_err)?,
+        rule_id: row.try_get("rule_id").map_err(storage_err)?,
+        rule_name: row.try_get("rule_name").map_err(storage_err)?,
+        event_type: row.try_get("event_type").map_err(storage_err)?,
+        severity: row.try_get("severity").map_err(storage_err)?,
+        title: row.try_get("title").map_err(storage_err)?,
+        message: row.try_get("message").map_err(storage_err)?,
+        dedup_key: row.try_get("dedup_key").map_err(storage_err)?,
+        deliveries,
+        created_at: parse_time(&created_raw)?,
+    })
+}
+
+#[async_trait]
+impl AlertStore for SqliteStore {
+    async fn list_channels(&self) -> Result<Vec<NotificationChannel>, PortError> {
+        let rows = sqlx::query("SELECT * FROM notification_channels ORDER BY name")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_channel).collect()
+    }
+
+    async fn get_channel(&self, id: &str) -> Result<Option<NotificationChannel>, PortError> {
+        let row = sqlx::query("SELECT * FROM notification_channels WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_channel).transpose()
+    }
+
+    async fn find_channel_by_name(&self, name: &str) -> Result<Option<NotificationChannel>, PortError> {
+        let row = sqlx::query("SELECT * FROM notification_channels WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_channel).transpose()
+    }
+
+    async fn save_channel(&self, channel: &NotificationChannel) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO notification_channels (id, name, kind, url, has_secret, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                kind = excluded.kind,
+                url = excluded.url,
+                has_secret = excluded.has_secret,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&channel.id)
+        .bind(&channel.name)
+        .bind(&channel.kind)
+        .bind(&channel.url)
+        .bind(if channel.has_secret { 1i64 } else { 0i64 })
+        .bind(channel.created_at.to_rfc3339())
+        .bind(channel.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn delete_channel(&self, id: &str) -> Result<bool, PortError> {
+        let result = sqlx::query("DELETE FROM notification_channels WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn list_rules(&self) -> Result<Vec<AlertRule>, PortError> {
+        let rows = sqlx::query("SELECT * FROM alert_rules ORDER BY name")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_rule).collect()
+    }
+
+    async fn get_rule(&self, id: &str) -> Result<Option<AlertRule>, PortError> {
+        let row = sqlx::query("SELECT * FROM alert_rules WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_rule).transpose()
+    }
+
+    async fn find_rule_by_name(&self, name: &str) -> Result<Option<AlertRule>, PortError> {
+        let row = sqlx::query("SELECT * FROM alert_rules WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_rule).transpose()
+    }
+
+    async fn save_rule(&self, rule: &AlertRule) -> Result<(), PortError> {
+        let event_types_json = serde_json::to_string(&rule.event_types)
+            .map_err(|e| PortError::Storage(format!("encode rule event types: {e}")))?;
+        let channel_ids_json = serde_json::to_string(&rule.channel_ids)
+            .map_err(|e| PortError::Storage(format!("encode rule channel ids: {e}")))?;
+        sqlx::query(
+            "INSERT INTO alert_rules (id, name, event_types_json, channel_ids_json, cooldown_seconds, enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                event_types_json = excluded.event_types_json,
+                channel_ids_json = excluded.channel_ids_json,
+                cooldown_seconds = excluded.cooldown_seconds,
+                enabled = excluded.enabled,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&rule.id)
+        .bind(&rule.name)
+        .bind(&event_types_json)
+        .bind(&channel_ids_json)
+        .bind(rule.cooldown_seconds as i64)
+        .bind(if rule.enabled { 1i64 } else { 0i64 })
+        .bind(rule.created_at.to_rfc3339())
+        .bind(rule.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn delete_rule(&self, id: &str) -> Result<bool, PortError> {
+        let result = sqlx::query("DELETE FROM alert_rules WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn save_alert(&self, alert: &AlertRecord) -> Result<(), PortError> {
+        let deliveries_json = serde_json::to_string(&alert.deliveries)
+            .map_err(|e| PortError::Storage(format!("encode alert deliveries: {e}")))?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO alerts
+             (id, rule_id, rule_name, event_type, severity, title, message, dedup_key, deliveries_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&alert.id)
+        .bind(&alert.rule_id)
+        .bind(&alert.rule_name)
+        .bind(&alert.event_type)
+        .bind(&alert.severity)
+        .bind(&alert.title)
+        .bind(&alert.message)
+        .bind(&alert.dedup_key)
+        .bind(&deliveries_json)
+        .bind(alert.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_alerts(&self, limit: usize) -> Result<Vec<AlertRecord>, PortError> {
+        let limit = limit.clamp(1, 1000) as i64;
+        let rows = sqlx::query("SELECT * FROM alerts ORDER BY created_at DESC, rowid DESC LIMIT ?")
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_alert).collect()
+    }
+
+    async fn get_cooldown(
+        &self,
+        rule_id: &str,
+        dedup_key: &str,
+    ) -> Result<Option<DateTime<Utc>>, PortError> {
+        let row = sqlx::query("SELECT last_sent_at FROM alert_cooldowns WHERE rule_id = ? AND dedup_key = ?")
+            .bind(rule_id)
+            .bind(dedup_key)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        match row {
+            Some(row) => {
+                let raw: String = row.try_get("last_sent_at").map_err(storage_err)?;
+                Ok(Some(parse_time(&raw)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn set_cooldown(
+        &self,
+        rule_id: &str,
+        dedup_key: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO alert_cooldowns (rule_id, dedup_key, last_sent_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(rule_id, dedup_key) DO UPDATE SET last_sent_at = excluded.last_sent_at",
+        )
+        .bind(rule_id)
+        .bind(dedup_key)
+        .bind(at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+}

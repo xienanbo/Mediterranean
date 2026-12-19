@@ -1,0 +1,1424 @@
+{
+  "commands": [
+    {
+      "args": [],
+      "path": "host",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Unique host name",
+              "long": "name",
+              "name": "name",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "NAME"
+            },
+            {
+              "global": false,
+              "help": "Host address (IP or hostname)",
+              "long": "address",
+              "name": "address",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ADDRESS"
+            },
+            {
+              "global": false,
+              "help": "SSH port",
+              "long": "port",
+              "name": "port",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PORT"
+            },
+            {
+              "global": false,
+              "help": "SSH username",
+              "long": "username",
+              "name": "username",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "USERNAME"
+            },
+            {
+              "global": false,
+              "help": "Password (stored encrypted in the vault)",
+              "long": "password",
+              "name": "password",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PASSWORD"
+            },
+            {
+              "global": false,
+              "help": "Path to a private key file",
+              "long": "identity-file",
+              "name": "identity_file",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PATH"
+            },
+            {
+              "global": false,
+              "help": "Passphrase for the private key",
+              "long": "passphrase",
+              "name": "passphrase",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PASSPHRASE"
+            },
+            {
+              "global": false,
+              "help": "Comma-separated tags",
+              "long": "tags",
+              "name": "tags",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "TAGS"
+            }
+          ],
+          "path": "host add",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Register a host"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Host id or name",
+              "long": null,
+              "name": "host",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "HOST"
+            },
+            {
+              "global": false,
+              "help": "New unique host name",
+              "long": "name",
+              "name": "name",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "NAME"
+            },
+            {
+              "global": false,
+              "help": "New host address (IP or hostname)",
+              "long": "address",
+              "name": "address",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ADDRESS"
+            },
+            {
+              "global": false,
+              "help": "New SSH port",
+              "long": "port",
+              "name": "port",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PORT"
+            },
+            {
+              "global": false,
+              "help": "New SSH username",
+              "long": "username",
+              "name": "username",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "USERNAME"
+            },
+            {
+              "global": false,
+              "help": "Switch to password auth and store this password encrypted in the vault",
+              "long": "password",
+              "name": "password",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PASSWORD"
+            },
+            {
+              "global": false,
+              "help": "Switch to private-key auth using this key file",
+              "long": "identity-file",
+              "name": "identity_file",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PATH"
+            },
+            {
+              "global": false,
+              "help": "Passphrase for the private key (set/update; empty string clears it)",
+              "long": "passphrase",
+              "name": "passphrase",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PASSPHRASE"
+            },
+            {
+              "global": false,
+              "help": "Replace tags (comma-separated; pass an empty string to clear)",
+              "long": "tags",
+              "name": "tags",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "TAGS"
+            }
+          ],
+          "path": "host edit",
+          "requires_vault": true,
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Update an existing host (only provided fields change; omitted credentials keep the current one)"
+        },
+        {
+          "args": [],
+          "path": "host list",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List hosts"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Host id or name",
+              "long": null,
+              "name": "host",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "HOST"
+            }
+          ],
+          "path": "host remove",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Remove a host"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Host id or name (omit when testing unsaved parameters with --address; when combined with --address, its stored credential is reused if no new credential is given)",
+              "long": null,
+              "name": "host",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "HOST"
+            },
+            {
+              "global": false,
+              "help": "Test unsaved connection parameters: host address (IP or hostname)",
+              "long": "address",
+              "name": "address",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ADDRESS"
+            },
+            {
+              "global": false,
+              "help": "SSH port for --address (default 22)",
+              "long": "port",
+              "name": "port",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PORT"
+            },
+            {
+              "global": false,
+              "help": "SSH username for --address",
+              "long": "username",
+              "name": "username",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "USERNAME"
+            },
+            {
+              "global": false,
+              "help": "Password to test (not saved)",
+              "long": "password",
+              "name": "password",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PASSWORD"
+            },
+            {
+              "global": false,
+              "help": "Private key file to test (not saved)",
+              "long": "identity-file",
+              "name": "identity_file",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PATH"
+            },
+            {
+              "global": false,
+              "help": "Passphrase for the private key (not saved)",
+              "long": "passphrase",
+              "name": "passphrase",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PASSPHRASE"
+            }
+          ],
+          "path": "host test",
+          "requires_host_key_trust": true,
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Test SSH connectivity and host key verification (saved host, or unsaved parameters with --address)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Path to the ssh config file",
+              "long": "file",
+              "name": "file",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PATH"
+            }
+          ],
+          "path": "host import",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Import hosts from an OpenSSH config file (default: ~/.ssh/config)"
+        }
+      ],
+      "summary": "Manage hosts"
+    },
+    {
+      "args": [
+        {
+          "global": false,
+          "help": "Host id or name",
+          "long": "host",
+          "name": "host",
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_name": "HOST"
+        },
+        {
+          "global": false,
+          "help": "Command to execute",
+          "long": "cmd",
+          "name": "cmd",
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_name": "CMD"
+        }
+      ],
+      "path": "exec",
+      "requires_host_key_trust": true,
+      "requires_policy_gate": true,
+      "risk": "high",
+      "subcommands": [],
+      "summary": "Execute a command on a host (goes through the policy gate)"
+    },
+    {
+      "args": [],
+      "path": "policy",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Command to check",
+              "long": "cmd",
+              "name": "cmd",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "CMD"
+            },
+            {
+              "global": false,
+              "help": "Host id or name used for host-scoped rules",
+              "long": "host",
+              "name": "host",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "HOST"
+            }
+          ],
+          "path": "policy check",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "Check a command against the policy without executing it"
+        },
+        {
+          "args": [],
+          "path": "policy list",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List all active policy rules"
+        }
+      ],
+      "summary": "Inspect the command safety policy"
+    },
+    {
+      "args": [],
+      "path": "vault",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Secret key",
+              "long": null,
+              "name": "key",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "KEY"
+            },
+            {
+              "global": false,
+              "help": "Secret value",
+              "long": null,
+              "name": "value",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "VALUE"
+            }
+          ],
+          "path": "vault set",
+          "risk": "high",
+          "subcommands": [],
+          "summary": "Store a secret"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Secret key",
+              "long": null,
+              "name": "key",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "KEY"
+            }
+          ],
+          "path": "vault get",
+          "risk": "high",
+          "subcommands": [],
+          "summary": "Read a secret"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Secret key",
+              "long": null,
+              "name": "key",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "KEY"
+            }
+          ],
+          "path": "vault delete",
+          "risk": "high",
+          "subcommands": [],
+          "summary": "Delete a secret"
+        },
+        {
+          "args": [],
+          "path": "vault list",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List secret keys (values are never listed)"
+        }
+      ],
+      "summary": "Manage encrypted credentials"
+    },
+    {
+      "args": [],
+      "path": "known-hosts",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [],
+          "path": "known-hosts list",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List trusted host key fingerprints"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Host address",
+              "long": null,
+              "name": "host",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "HOST"
+            },
+            {
+              "global": false,
+              "help": "SSH port",
+              "long": "port",
+              "name": "port",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PORT"
+            }
+          ],
+          "path": "known-hosts remove",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Forget a trusted host key fingerprint"
+        }
+      ],
+      "summary": "Manage trusted host key fingerprints (known_hosts)"
+    },
+    {
+      "args": [],
+      "path": "module",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [],
+          "path": "module list",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List built-in modules with their parameters (self-describing)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Module name: system-overview | log-view | files | arthas",
+              "long": null,
+              "name": "name",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "NAME"
+            },
+            {
+              "global": false,
+              "help": "Host id or name",
+              "long": "host",
+              "name": "host",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "HOST"
+            },
+            {
+              "global": false,
+              "help": "JSON object with module parameters",
+              "long": "params",
+              "name": "params",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PARAMS"
+            }
+          ],
+          "path": "module run",
+          "requires_host_key_trust": true,
+          "requires_policy_gate": true,
+          "risk": "high",
+          "subcommands": [],
+          "summary": "Run a module on a host (goes through the policy gate)"
+        }
+      ],
+      "summary": "Run built-in shell program modules (system overview, log view, files, arthas)"
+    },
+    {
+      "args": [],
+      "path": "cloud",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [],
+          "path": "cloud account",
+          "risk": "low",
+          "subcommands": [
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Unique account name",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "Provider: aliyun | huawei | tencent",
+                  "long": "provider",
+                  "name": "provider",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PROVIDER"
+                },
+                {
+                  "global": false,
+                  "help": "AccessKey ID / SecretId",
+                  "long": "access-key-id",
+                  "name": "access_key_id",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "ACCESS_KEY_ID"
+                },
+                {
+                  "global": false,
+                  "help": "AccessKey Secret / SecretKey (stored encrypted)",
+                  "long": "secret-access-key",
+                  "name": "secret_access_key",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SECRET_ACCESS_KEY"
+                },
+                {
+                  "global": false,
+                  "help": "Comma-separated region list (optional; empty = provider default / auto-discover)",
+                  "long": "regions",
+                  "name": "regions",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REGIONS"
+                }
+              ],
+              "path": "cloud account add",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Add a cloud account (secret key is stored encrypted in the vault)"
+            },
+            {
+              "args": [],
+              "path": "cloud account list",
+              "risk": "low",
+              "subcommands": [],
+              "summary": "List cloud accounts"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Account name or id",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                }
+              ],
+              "path": "cloud account remove",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Remove a cloud account (also deletes its synced instances/costs and secret)"
+            }
+          ],
+          "summary": "Manage cloud accounts"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Account name or id (default: all accounts)",
+              "long": "account",
+              "name": "account",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ACCOUNT"
+            },
+            {
+              "global": false,
+              "help": "Also fetch cost for this billing period (YYYY-MM)",
+              "long": "period",
+              "name": "period",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PERIOD"
+            }
+          ],
+          "calls_external_api": true,
+          "path": "cloud sync",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Sync cloud instances (and optionally cost for a period) for one or all accounts"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Filter by account name or id",
+              "long": "account",
+              "name": "account",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ACCOUNT"
+            }
+          ],
+          "path": "cloud instances",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List synced cloud instances and their auto-linked hosts"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Account name or id",
+              "long": "account",
+              "name": "account",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ACCOUNT"
+            },
+            {
+              "global": false,
+              "help": "Billing period (YYYY-MM)",
+              "long": "period",
+              "name": "period",
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_name": "PERIOD"
+            },
+            {
+              "global": false,
+              "help": "Ignore cached result and fetch from provider",
+              "long": "refresh",
+              "name": "refresh",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "REFRESH"
+            }
+          ],
+          "calls_external_api": true,
+          "path": "cloud cost",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "Query cloud account cost for a billing period (YYYY-MM)"
+        }
+      ],
+      "summary": "Manage cloud accounts, sync instances/costs and inspect host links (aliyun/huawei/tencent)"
+    },
+    {
+      "args": [],
+      "path": "registry",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [],
+          "path": "registry source",
+          "risk": "low",
+          "subcommands": [
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Unique source name",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "Registry provider (default: nacos)",
+                  "long": "provider",
+                  "name": "provider",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PROVIDER"
+                },
+                {
+                  "global": false,
+                  "help": "Server URL, e.g. http://127.0.0.1:8848 (a trailing /nacos is stripped)",
+                  "long": "server-url",
+                  "name": "server_url",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SERVER_URL"
+                },
+                {
+                  "global": false,
+                  "help": "Namespace id (default: public)",
+                  "long": "namespace",
+                  "name": "namespace",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAMESPACE"
+                },
+                {
+                  "global": false,
+                  "help": "Group name (default: DEFAULT_GROUP)",
+                  "long": "group",
+                  "name": "group",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "GROUP"
+                },
+                {
+                  "global": false,
+                  "help": "Optional username for Nacos auth",
+                  "long": "username",
+                  "name": "username",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "USERNAME"
+                },
+                {
+                  "global": false,
+                  "help": "Password for Nacos auth (stored encrypted)",
+                  "long": "password",
+                  "name": "password",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PASSWORD"
+                }
+              ],
+              "path": "registry source add",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Add a registry source (password, if any, is stored encrypted in the vault)"
+            },
+            {
+              "args": [],
+              "path": "registry source list",
+              "risk": "low",
+              "subcommands": [],
+              "summary": "List registry sources"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Source name or id",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                }
+              ],
+              "path": "registry source remove",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Remove a registry source (also deletes synced instances and secret)"
+            }
+          ],
+          "summary": "Manage registry sources"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Source name or id (default: all sources)",
+              "long": "source",
+              "name": "source",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SOURCE"
+            }
+          ],
+          "calls_external_api": true,
+          "path": "registry sync",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Sync services/instances for one or all registry sources"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Filter by source name or id",
+              "long": "source",
+              "name": "source",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SOURCE"
+            }
+          ],
+          "path": "registry services",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List synced services with instance counts"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Filter by source name or id",
+              "long": "source",
+              "name": "source",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SOURCE"
+            }
+          ],
+          "path": "registry instances",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List synced service instances and their linked hosts"
+        }
+      ],
+      "summary": "Manage service registries (Nacos) and sync services/instances"
+    },
+    {
+      "args": [],
+      "path": "architecture",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [],
+          "path": "architecture graph",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "Print the unified architecture graph (nodes + edges) as JSON"
+        }
+      ],
+      "summary": "Unified architecture graph (cloud instances + hosts + registry services)"
+    },
+    {
+      "args": [],
+      "path": "alert",
+      "risk": "low",
+      "subcommands": [
+        {
+          "args": [],
+          "path": "alert channel",
+          "risk": "low",
+          "subcommands": [
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Unique channel name",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "Channel kind: webhook | feishu",
+                  "long": "kind",
+                  "name": "kind",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "KIND"
+                },
+                {
+                  "global": false,
+                  "help": "Target URL",
+                  "long": "url",
+                  "name": "url",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "URL"
+                },
+                {
+                  "global": false,
+                  "help": "Optional signing secret (stored encrypted)",
+                  "long": "secret",
+                  "name": "secret",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SECRET"
+                }
+              ],
+              "path": "alert channel add",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Add a notification channel (secret is stored encrypted in the vault)"
+            },
+            {
+              "args": [],
+              "path": "alert channel list",
+              "risk": "low",
+              "subcommands": [],
+              "summary": "List notification channels"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Channel name or id",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                }
+              ],
+              "path": "alert channel remove",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Remove a notification channel (also deletes its secret)"
+            }
+          ],
+          "summary": "Manage notification channels (webhook / feishu)"
+        },
+        {
+          "args": [],
+          "path": "alert rule",
+          "risk": "low",
+          "subcommands": [
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Unique rule name",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "Comma-separated event types (empty = all): policy_denied, host_key_error, host_connection_failed, cloud_instances_changed, registry_health_changed, test",
+                  "long": "event-types",
+                  "name": "event_types",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "EVENT_TYPES"
+                },
+                {
+                  "global": false,
+                  "help": "Comma-separated channel names or ids (empty = all channels)",
+                  "long": "channels",
+                  "name": "channels",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "CHANNELS"
+                },
+                {
+                  "global": false,
+                  "help": "Dedup cooldown in seconds per (rule, dedup_key) (default 300)",
+                  "long": "cooldown",
+                  "name": "cooldown",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "COOLDOWN"
+                },
+                {
+                  "global": false,
+                  "help": "Create the rule disabled",
+                  "long": "disabled",
+                  "name": "disabled",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "DISABLED"
+                }
+              ],
+              "path": "alert rule add",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Add an alert rule"
+            },
+            {
+              "args": [],
+              "path": "alert rule list",
+              "risk": "low",
+              "subcommands": [],
+              "summary": "List alert rules"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Rule name or id",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                }
+              ],
+              "path": "alert rule remove",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Remove an alert rule"
+            }
+          ],
+          "summary": "Manage alert rules (event types, channels, cooldown)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Send directly to this channel name/id (bypasses rules and cooldown)",
+              "long": "channel",
+              "name": "channel",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "CHANNEL"
+            },
+            {
+              "global": false,
+              "help": "Message text",
+              "long": "message",
+              "name": "message",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "MESSAGE"
+            }
+          ],
+          "calls_external_api": true,
+          "path": "alert test",
+          "risk": "medium",
+          "subcommands": [],
+          "summary": "Send a test alert (through rules; or directly to a channel with --channel)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Max records (default 100, max 1000)",
+              "long": "limit",
+              "name": "limit",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "LIMIT"
+            }
+          ],
+          "path": "alert history",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "Show alert history"
+        }
+      ],
+      "summary": "Manage notification channels, alert rules and alert history"
+    },
+    {
+      "args": [],
+      "path": "manifest",
+      "risk": "low",
+      "subcommands": [],
+      "summary": "Print the self-description manifest (JSON)"
+    }
+  ],
+  "conventions": {
+    "data_dir_flag": "--data-dir",
+    "json_flag": "--json",
+    "note": "Pass --json for machine-readable output. Human confirmation prompts are only available on an interactive terminal; non-interactive calls that need confirmation fail with error code confirmation_required (exit 3)."
+  },
+  "description": "Mediterranean: AI-callable cross-platform ops workbench (CLI entry)",
+  "exit_codes": {
+    "0": "success",
+    "1": "error (not_found / internal / host_key / ssh / vault / storage)",
+    "2": "invalid_input",
+    "3": "confirmation_required or confirmation_denied",
+    "4": "policy_denied"
+  },
+  "modules": [
+    {
+      "description": "主机系统概览：主机名、内核、运行时间、负载、CPU 核数、内存、磁盘、CPU 占用前 10 进程、监听端口",
+      "name": "system-overview",
+      "notes": [
+        "只读采集：/proc、df、ps、ss（或 netstat）；无需确认"
+      ],
+      "params": [
+        {
+          "default": null,
+          "description": "无需参数",
+          "example": "{}",
+          "name": "none",
+          "required": false
+        }
+      ],
+      "risk": "low"
+    },
+    {
+      "description": "查看远程日志文件末尾内容，可按关键字过滤（不区分大小写）",
+      "name": "log-view",
+      "notes": [
+        "只读操作：远程执行 tail -n，无需确认"
+      ],
+      "params": [
+        {
+          "default": null,
+          "description": "远程日志文件路径（如 /var/log/syslog）",
+          "example": "/var/log/syslog",
+          "name": "path",
+          "required": true
+        },
+        {
+          "default": "200",
+          "description": "读取末尾行数（1-5000）",
+          "example": "200",
+          "name": "lines",
+          "required": false
+        },
+        {
+          "default": null,
+          "description": "可选关键字，过滤包含该子串的行（不区分大小写）",
+          "example": "error",
+          "name": "keyword",
+          "required": false
+        }
+      ],
+      "risk": "low"
+    },
+    {
+      "description": "远程文件浏览与下载：action=list 列出目录，action=download 下载文件到本机",
+      "name": "files",
+      "notes": [
+        "list：只读执行 find（不进入子目录）；download：通过 SSH 执行 stat + base64 传输并写入本机",
+        "下载会写本机文件，风险等级 medium；远程命令仍经过策略门"
+      ],
+      "params": [
+        {
+          "default": null,
+          "description": "操作类型：list（列目录）或 download（下载文件）",
+          "example": "list",
+          "name": "action",
+          "required": true
+        },
+        {
+          "default": "~",
+          "description": "远程路径：list 时为目录（默认 ~），download 时为文件路径（必填）",
+          "example": "/var/log/syslog",
+          "name": "path",
+          "required": false
+        },
+        {
+          "default": null,
+          "description": "download 时的本机保存路径（可选；默认保存到本机下载目录，重名自动加序号）",
+          "example": "D:/logs/syslog",
+          "name": "local_path",
+          "required": false
+        },
+        {
+          "default": "5242880",
+          "description": "download 单文件大小上限（字节，默认 5242880 = 5 MiB，最大 20971520）",
+          "example": "5242880",
+          "name": "max_bytes",
+          "required": false
+        }
+      ],
+      "risk": "medium"
+    },
+    {
+      "description": "Arthas 助手：检测 Java/Arthas 环境与 Java 进程；通过 arthas-boot.jar -c 批量执行诊断命令",
+      "name": "arthas",
+      "notes": [
+        "action=status 只读检测 java/jps/进程/jar 路径",
+        "action=command 会执行 java -jar arthas-boot.jar -c，受内置策略规则 confirm-arthas 约束，需要人工确认"
+      ],
+      "params": [
+        {
+          "default": "status",
+          "description": "操作类型：status（环境检测，默认）或 command（批量执行 Arthas 命令）",
+          "example": "status",
+          "name": "action",
+          "required": false
+        },
+        {
+          "default": null,
+          "description": "目标 Java 进程 PID（action=command 时必填，可从 status 的 java_processes 获取）",
+          "example": "1234",
+          "name": "pid",
+          "required": false
+        },
+        {
+          "default": null,
+          "description": "Arthas 命令，多个用分号分隔；dashboard/watch/trace/tt/monitor/stack 等请加 -n 指定执行次数避免阻塞",
+          "example": "dashboard -n 1; thread -n 5",
+          "name": "command",
+          "required": false
+        },
+        {
+          "default": null,
+          "description": "arthas-boot.jar 路径（可选；默认自动探测 $HOME/arthas-boot.jar、/opt/arthas/arthas-boot.jar 等）",
+          "example": "/opt/arthas/arthas-boot.jar",
+          "name": "jar",
+          "required": false
+        }
+      ],
+      "risk": "high"
+    }
+  ],
+  "name": "mediterranean",
+  "output_envelope": {
+    "data": "any (null on error)",
+    "error": {
+      "code": "string",
+      "message": "string"
+    },
+    "meta": {
+      "elapsed_ms": "u64",
+      "timestamp": "RFC3339 string",
+      "version": "string"
+    },
+    "ok": "bool"
+  },
+  "risk_levels": {
+    "high": "executes commands on hosts or handles secrets",
+    "low": "read-only or metadata operation",
+    "medium": "modifies local configuration or connects to a host"
+  },
+  "schema_version": "1.0",
+  "usage": "mediterranean [--json] [--data-dir DIR] <command> [options]",
+  "version": "0.7.0"
+}

@@ -1,0 +1,24 @@
+//! Domain layer: pure data structures, no I/O.
+
+pub mod alert;
+pub mod architecture;
+pub mod cloud;
+pub mod event;
+pub mod host;
+pub mod known_host;
+pub mod module;
+pub mod policy;
+pub mod registry;
+
+pub use alert::{AlertDelivery, AlertRecord, AlertRule, NotificationChannel, NOTIFY_KINDS};
+pub use architecture::{TopologyEdge, TopologyGraph, TopologyNode};
+pub use cloud::{
+    CloudAccount, CloudCostItem, CloudCostRecord, CloudCostSummary, CloudInstance, CloudResource,
+    PROVIDERS,
+};
+pub use event::DomainEvent;
+pub use host::{AuthMethod, Host};
+pub use known_host::KnownHost;
+pub use module::{ModuleInfo, ModuleParam};
+pub use policy::{PolicyCheckInput, PolicyDecision, PolicyEffect, PolicyRule};
+pub use registry::{REGISTRY_PROVIDERS, RegistrySource, ServiceInstance};

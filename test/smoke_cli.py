@@ -1,0 +1,702 @@
+"""End-to-end smoke test for the Mediterranean CLI.
+
+Starts a local paramiko SSH mock server, drives the CLI against a temp data
+directory and asserts policy, vault, host and SSH behaviors.
+
+Run: python3 test/smoke_cli.py
+Requires: paramiko (python), built CLI binary (cargo build -p mediterranean-cli).
+"""
+
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DATA = ROOT / "test" / "tmp" / "smoke-data"
+KEY_DIR = ROOT / "test" / "tmp" / "smoke-key"
+KEY_FILE = KEY_DIR / "id_ed25519"
+PORT = 2222
+MOCK_SERVER = ROOT / "test" / "ssh_mock_server.py"
+
+
+class Capture:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.records = []
+
+    def add(self, path, headers, body):
+        with self.lock:
+            self.records.append({"path": path, "headers": headers, "body": body})
+
+    def requests_for(self, path):
+        with self.lock:
+            return [r for r in self.records if r["path"] == path]
+
+
+class CaptureHandler(BaseHTTPRequestHandler):
+    capture = None
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode("utf-8")
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        self.capture.add(self.path, headers, body)
+        if self.path.startswith("/feishu"):
+            payload = b'{"code":0,"msg":"success"}'
+        else:
+            payload = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def find_binary():
+    env_bin = os.environ.get("MEDITERRANEAN_BIN")
+    if env_bin:
+        return pathlib.Path(env_bin)
+    name = "mediterranean.exe" if os.name == "nt" else "mediterranean"
+    for profile in ("debug", "release"):
+        candidate = ROOT / "target" / profile / name
+        if candidate.exists():
+            return candidate
+    raise SystemExit("CLI binary not found, run: cargo build -p mediterranean-cli")
+
+
+def run(binary, *args, data_dir=DATA):
+    cmd = [str(binary)]
+    if data_dir is not None:
+        cmd += ["--data-dir", str(data_dir)]
+    cmd += ["--json", *args]
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        body = json.loads(result.stdout)
+    except json.JSONDecodeError as err:
+        raise AssertionError(
+            f"invalid JSON for {args}: rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}"
+        ) from err
+    return result.returncode, body
+
+
+def expect(cond, message):
+    if not cond:
+        raise AssertionError(message)
+
+
+def main():
+    binary = find_binary()
+    if DATA.exists():
+        shutil.rmtree(DATA)
+    if KEY_DIR.exists():
+        shutil.rmtree(KEY_DIR)
+    KEY_DIR.mkdir(parents=True, exist_ok=True)
+    ssh_keygen = shutil.which("ssh-keygen") or r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"
+    subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(KEY_FILE), "-C", "smoke"],
+        check=True,
+        capture_output=True,
+    )
+
+    capture = Capture()
+    CaptureHandler.capture = capture
+    httpd = ThreadingHTTPServer(("127.0.0.1", 18080), CaptureHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    env = os.environ.copy()
+    env["MOCK_ALLOWED_KEY"] = str(KEY_FILE) + ".pub"
+    server = subprocess.Popen(
+        [sys.executable, str(MOCK_SERVER), str(PORT)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+    )
+    try:
+        ready = server.stdout.readline().strip()
+        expect(ready.startswith("READY "), f"mock server failed to start: {ready!r}")
+        fingerprint = ready.split(" ", 2)[2]
+
+        # 1. self-description manifest
+        manifest_raw = subprocess.run(
+            [str(binary), "manifest"], capture_output=True, text=True, encoding="utf-8"
+        )
+        expect(manifest_raw.returncode == 0, "manifest command failed")
+        manifest = json.loads(manifest_raw.stdout)
+        expect(manifest["name"] == "mediterranean", "manifest name")
+        paths = [c["path"] for c in manifest["commands"]]
+        expect("exec" in paths and "host" in paths, f"manifest commands: {paths}")
+
+        # 2. policy checks
+        rc, body = run(binary, "policy", "check", "--cmd", "ls -la")
+        expect(rc == 0 and body["data"]["decision"]["decision"] == "allow", "allow safe command")
+        rc, body = run(binary, "policy", "check", "--cmd", "rm -rf /")
+        expect(rc == 0 and body["data"]["decision"]["decision"] == "deny", "deny rm -rf /")
+        rc, body = run(binary, "policy", "check", "--cmd", "systemctl restart nginx")
+        expect(
+            rc == 0 and body["data"]["decision"]["decision"] == "require_confirm",
+            "confirm systemctl restart",
+        )
+
+        # 3. vault
+        rc, body = run(binary, "vault", "set", "demo:secret", "top-secret-value")
+        expect(rc == 0 and body["ok"], "vault set")
+        rc, body = run(binary, "vault", "get", "demo:secret")
+        expect(rc == 0 and body["data"]["value"] == "top-secret-value", "vault get")
+        rc, body = run(binary, "vault", "list")
+        expect("demo:secret" in body["data"]["keys"], "vault list")
+        vault_file = DATA / "vault.bin"
+        expect(b"top-secret-value" not in vault_file.read_bytes(), "vault file must not contain plaintext")
+
+        # 4. hosts
+        rc, body = run(
+            binary,
+            "host", "add",
+            "--name", "mock",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--password", "s3cret",
+            "--tags", "prod,web",
+        )
+        expect(rc == 0 and body["ok"], f"host add: {body}")
+        host_id = body["data"]["id"]
+        rc, body = run(binary, "host", "add", "--name", "mock", "--address", "127.0.0.1", "--username", "root", "--password", "x")
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", "duplicate host name rejected")
+
+        rc, body = run(binary, "host", "list")
+        expect(rc == 0 and len(body["data"]["hosts"]) == 1, "host list")
+
+        # 5. first connection is rejected non-interactively (host key not trusted yet)
+        rc, body = run(binary, "host", "test", "mock")
+        expect(rc == 1 and body["error"]["code"] == "host_key_error", f"unknown host key: {body}")
+        expect("unknown host key" in body["error"]["message"], body["error"]["message"])
+
+        # seed known_hosts as if a human approved the fingerprint
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        con.execute(
+            "INSERT OR REPLACE INTO known_hosts (host, port, fingerprint, updated_at) VALUES (?,?,?,?)",
+            ("127.0.0.1", PORT, fingerprint, datetime.datetime.now(datetime.timezone.utc).isoformat()),
+        )
+        con.commit()
+        con.close()
+
+        rc, body = run(binary, "host", "test", "mock")
+        expect(rc == 0 and body["data"]["fingerprint"] == fingerprint, f"host test ok: {body}")
+
+        # 6. exec through SSH
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "echo hello")
+        expect(rc == 0 and body["data"]["stdout"] == "hello\n" and body["data"]["exit_code"] == 0, body)
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "fail")
+        expect(rc == 0 and body["data"]["stderr"] == "boom\n" and body["data"]["exit_code"] == 2, body)
+
+        # 6b. alert channels & rules (delivered to a local capture HTTP server)
+        rc, body = run(
+            binary, "alert", "channel", "add",
+            "--name", "hook-test", "--kind", "webhook",
+            "--url", "http://127.0.0.1:18080/hook", "--secret", "hook-secret",
+        )
+        expect(rc == 0 and body["ok"], f"channel add webhook: {rc} {body}")
+        hook_channel = body["data"]
+        expect("hook-secret" not in json.dumps(body), "webhook secret leaked")
+        expect(hook_channel["has_secret"] is True, hook_channel)
+        rc, body = run(
+            binary, "alert", "channel", "add",
+            "--name", "feishu-test", "--kind", "feishu",
+            "--url", "http://127.0.0.1:18080/feishu", "--secret", "feishu-secret",
+        )
+        expect(rc == 0 and body["ok"], f"channel add feishu: {rc} {body}")
+        feishu_channel = body["data"]
+        rc, body = run(binary, "vault", "list")
+        expect(f"notify:{hook_channel['id']}:secret" in body["data"]["keys"], "webhook secret in vault")
+        expect(f"notify:{feishu_channel['id']}:secret" in body["data"]["keys"], "feishu secret in vault")
+        rc, body = run(binary, "alert", "channel", "add", "--name", "bad-kind", "--kind", "email", "--url", "http://x")
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad channel kind: {body}")
+        rc, body = run(
+            binary, "alert", "rule", "add",
+            "--name", "rule-policy", "--event-types", "policy_denied,test",
+            "--channels", "hook-test", "--cooldown", "60",
+        )
+        expect(rc == 0 and body["ok"], f"rule add: {rc} {body}")
+        expect(body["data"]["event_types"] == ["policy_denied", "test"], body["data"])
+        rc, body = run(binary, "alert", "rule", "add", "--name", "rule-bad-channel", "--channels", "nope")
+        expect(rc == 1 and body["error"]["code"] == "not_found", f"unknown rule channel: {body}")
+
+        # 7. policy gate on exec
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -rf /")
+        expect(rc == 4 and body["error"]["code"] == "policy_denied", f"policy denied: {rc} {body}")
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/a.log")
+        expect(rc == 3 and body["error"]["code"] == "confirmation_required", f"needs confirm: {rc} {body}")
+
+        # 7a. automatic policy_denied alert delivered with valid signature
+        rc, body = run(binary, "alert", "history", "--limit", "10")
+        expect(rc == 0 and body["ok"], f"alert history: {body}")
+        expect("hook-secret" not in json.dumps(body), "secret leaked in alert history")
+        policy_alerts = [a for a in body["data"]["alerts"] if a["event_type"] == "policy_denied"]
+        expect(len(policy_alerts) >= 1, body["data"]["alerts"])
+        delivery = policy_alerts[0]["deliveries"][0]
+        expect(delivery["channel_name"] == "hook-test" and delivery["ok"] is True, delivery)
+        hook_requests = capture.requests_for("/hook")
+        expect(len(hook_requests) == 1, f"hook requests: {hook_requests}")
+        hook_req = hook_requests[0]
+        expect(hook_req["headers"].get("x-mediterranean-event") == "policy_denied", hook_req["headers"])
+        expected_sig = "sha256=" + hmac.new(b"hook-secret", hook_req["body"].encode(), hashlib.sha256).hexdigest()
+        expect(hook_req["headers"].get("x-mediterranean-signature") == expected_sig, hook_req["headers"])
+        hook_payload = json.loads(hook_req["body"])
+        expect(hook_payload["event_type"] == "policy_denied" and hook_payload["severity"] == "warning", hook_payload)
+
+        # 7a2. rule-based test alert + cooldown suppression
+        rc, body = run(binary, "alert", "test", "--message", "smoke test")
+        expect(
+            rc == 0 and body["data"]["matched_rules"] == 1 and body["data"]["suppressed"] == 0
+            and len(body["data"]["alerts"]) == 1,
+            f"alert test first: {body}",
+        )
+        rc, body = run(binary, "alert", "test", "--message", "smoke test again")
+        expect(
+            rc == 0 and body["data"]["matched_rules"] == 1 and body["data"]["suppressed"] == 1
+            and body["data"]["alerts"] == [],
+            f"alert test suppressed: {body}",
+        )
+        expect(len(capture.requests_for("/hook")) == 2, "cooldown should suppress second delivery")
+
+        # 7a3. direct channel test for feishu (signature) and webhook
+        rc, body = run(binary, "alert", "test", "--channel", "feishu-test", "--message", "fei hello")
+        expect(rc == 0 and body["ok"] and body["data"]["deliveries"][0]["ok"] is True, f"feishu test: {body}")
+        fei_requests = capture.requests_for("/feishu")
+        expect(len(fei_requests) == 1, f"feishu requests: {fei_requests}")
+        fei_body = json.loads(fei_requests[0]["body"])
+        expect(fei_body["msg_type"] == "text" and "fei hello" in fei_body["content"]["text"], fei_body)
+        ts = fei_body["timestamp"]
+        expected_fei = base64.b64encode(
+            hmac.new(f"{ts}\nfeishu-secret".encode(), b"", hashlib.sha256).digest()
+        ).decode()
+        expect(fei_body["sign"] == expected_fei, fei_body)
+        rc, body = run(binary, "alert", "test", "--channel", "hook-test", "--message", "direct hook")
+        expect(rc == 0 and body["data"]["deliveries"][0]["ok"] is True, f"direct hook test: {body}")
+
+        # cleanup alert config
+        rc, body = run(binary, "alert", "rule", "remove", "rule-policy")
+        expect(rc == 0 and body["ok"], f"rule remove: {body}")
+        rc, body = run(binary, "alert", "channel", "remove", "hook-test")
+        expect(rc == 0 and body["ok"], f"hook remove: {body}")
+        rc, body = run(binary, "alert", "channel", "remove", "feishu-test")
+        expect(rc == 0 and body["ok"], f"feishu remove: {body}")
+        rc, body = run(binary, "vault", "list")
+        expect(not any(k.startswith("notify:") for k in body["data"]["keys"]), "notify secrets removed")
+        rc, body = run(binary, "alert", "history", "--limit", "10")
+        expect(rc == 0 and len(body["data"]["alerts"]) >= 4, f"history retained: {body}")
+
+        # 7b. known hosts management CLI
+        rc, body = run(binary, "known-hosts", "list")
+        expect(rc == 0 and len(body["data"]["known_hosts"]) == 1, body)
+        expect(body["data"]["known_hosts"][0]["fingerprint"] == fingerprint, "known host fingerprint")
+
+        # 7c. private key authentication
+        rc, body = run(
+            binary,
+            "host", "add",
+            "--name", "keymock",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--identity-file", str(KEY_FILE),
+        )
+        expect(rc == 0 and body["ok"], f"key host add: {body}")
+        rc, body = run(binary, "exec", "--host", "keymock", "--cmd", "echo keyauth")
+        expect(rc == 0 and body["data"]["stdout"] == "keyauth\n", f"key auth exec: {rc} {body}")
+
+        # 7c2. host edit + unsaved connection test (credentials switch + cleanup)
+        rc, body = run(
+            binary, "host", "test",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--password", "s3cret",
+        )
+        expect(
+            rc == 0
+            and body["data"]["fingerprint"] == fingerprint
+            and body["data"]["saved"] is False,
+            f"draft test password: {rc} {body}",
+        )
+        rc, body = run(
+            binary, "host", "test",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--identity-file", str(KEY_FILE),
+        )
+        expect(
+            rc == 0 and body["data"]["fingerprint"] == fingerprint,
+            f"draft test private key: {rc} {body}",
+        )
+        rc, body = run(
+            binary, "host", "test",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--password", "wrong-password",
+        )
+        expect(rc == 1 and body["ok"] is False, f"draft test bad password: {rc} {body}")
+        rc, body = run(
+            binary, "host", "test",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+        )
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"draft test no credential: {body}")
+
+        rc, body = run(
+            binary, "host", "add",
+            "--name", "editable",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--password", "wrong",
+        )
+        expect(rc == 0 and body["ok"], f"editable host add: {body}")
+        editable_id = body["data"]["id"]
+        rc, body = run(
+            binary, "host", "edit", "editable",
+            "--name", "edited",
+            "--password", "s3cret",
+            "--tags", "ops,local",
+        )
+        expect(
+            rc == 0
+            and body["data"]["name"] == "edited"
+            and body["data"]["tags"] == ["ops", "local"]
+            and body["data"]["id"] == editable_id,
+            f"host edit fields/password: {rc} {body}",
+        )
+        rc, body = run(binary, "host", "test", "edited")
+        expect(rc == 0 and body["data"]["fingerprint"] == fingerprint, f"edited host test: {body}")
+        rc, body = run(binary, "vault", "list")
+        expect(f"host:{editable_id}:password" in body["data"]["keys"], "edited password stored")
+        # editing non-credential fields keeps the stored credential
+        rc, body = run(binary, "host", "edit", "edited", "--username", "root", "--tags", "ops")
+        expect(rc == 0 and body["data"]["tags"] == ["ops"], f"host edit tags: {body}")
+        rc, body = run(binary, "exec", "--host", "edited", "--cmd", "echo kept")
+        expect(rc == 0 and body["data"]["stdout"] == "kept\n", f"credential kept after edit: {body}")
+        # switching to private key auth removes the stale password secret
+        rc, body = run(binary, "host", "edit", "edited", "--identity-file", str(KEY_FILE))
+        expect(
+            rc == 0 and body["data"]["auth"]["type"] == "private_key",
+            f"host edit switch to key: {rc} {body}",
+        )
+        rc, body = run(binary, "exec", "--host", "edited", "--cmd", "echo switched")
+        expect(rc == 0 and body["data"]["stdout"] == "switched\n", f"key auth after switch: {body}")
+        rc, body = run(binary, "vault", "list")
+        expect(f"host:{editable_id}:password" not in body["data"]["keys"], "stale password removed")
+        # duplicate rename is rejected; original host untouched
+        rc, body = run(binary, "host", "edit", "edited", "--name", "mock")
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"duplicate rename: {body}")
+        # editing a saved host while reusing its stored credential for an unsaved test
+        rc, body = run(binary, "host", "test", "edited", "--address", "127.0.0.1", "--port", str(PORT), "--username", "root")
+        expect(rc == 0 and body["data"]["fingerprint"] == fingerprint, f"draft test reuses stored key: {body}")
+        rc, body = run(binary, "host", "remove", "edited")
+        expect(rc == 0 and body["ok"], f"edited host remove: {body}")
+
+        # 9b. modules
+        rc, body = run(binary, "module", "list")
+        expect(rc == 0 and body["ok"], f"module list: {body}")
+        names = [m["name"] for m in body["data"]["modules"]]
+        expect(
+            {"system-overview", "log-view", "files", "arthas"} <= set(names),
+            f"module names: {names}",
+        )
+        rc, body = run(
+            binary,
+            "module", "run", "log-view",
+            "--host", "mock",
+            "--params", '{"path":"/var/log/app.log","lines":5}',
+        )
+        expect(rc == 0 and body["ok"], f"module log-view: {rc} {body}")
+        expect(body["data"]["path"] == "/var/log/app.log", body["data"])
+        expect(len(body["data"]["lines"]) >= 1, body["data"])
+        rc, body = run(
+            binary,
+            "module", "run", "files",
+            "--host", "mock",
+            "--params", '{"action":"list","path":"/"}',
+        )
+        expect(rc == 0 and body["ok"], f"module files list: {rc} {body}")
+        rc, body = run(binary, "policy", "check", "--cmd", "exec java -jar \"$arthas_boot_jar\" -c 'dashboard -n 1' 1234")
+        expect(
+            rc == 0 and body["data"]["decision"]["decision"] == "require_confirm",
+            f"arthas confirm rule: {body}",
+        )
+        rc, body = run(binary, "policy", "check", "--cmd", "java -jar /opt/app.jar")
+        expect(rc == 0 and body["data"]["decision"]["decision"] == "allow", "plain java allowed")
+
+        # 7d. cloud accounts + instance-host auto linking (local storage, no external API)
+        rc, body = run(
+            binary,
+            "cloud", "account", "add",
+            "--name", "test-ali",
+            "--provider", "aliyun",
+            "--access-key-id", "AKID-SMOKE",
+            "--secret-access-key", "SUPER-SECRET-SMOKE",
+            "--regions", "cn-hangzhou",
+        )
+        expect(rc == 0 and body["ok"], f"cloud account add: {rc} {body}")
+        cloud_account = body["data"]
+        expect("SUPER-SECRET-SMOKE" not in json.dumps(body), "secret leaked in add response")
+        rc, body = run(binary, "cloud", "account", "list")
+        expect(rc == 0 and "SUPER-SECRET-SMOKE" not in json.dumps(body), "secret leaked in list")
+        expect(any(a["name"] == "test-ali" for a in body["data"]["accounts"]), body)
+        rc, body = run(binary, "vault", "list")
+        expect(f"cloud:{cloud_account['id']}:secret" in body["data"]["keys"], "cloud secret in vault")
+        rc, body = run(
+            binary, "cloud", "account", "add",
+            "--name", "bad", "--provider", "oracle", "--access-key-id", "a", "--secret-access-key", "b",
+        )
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad provider: {body}")
+
+        # seed instances directly (sync requires real cloud credentials)
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        rows = [
+            (cloud_account["id"], "aliyun", "i-pub", "pub-inst", "cn-hangzhou", "Running", "127.0.0.1", None),
+            (cloud_account["id"], "aliyun", "i-priv", "priv-inst", "cn-hangzhou", "Running", None, "127.0.0.1"),
+            (cloud_account["id"], "aliyun", "i-orphan", "orphan-inst", "cn-hangzhou", "Stopped", "8.8.8.8", "10.9.9.9"),
+        ]
+        for row in rows:
+            con.execute(
+                "INSERT OR REPLACE INTO cloud_instances (account_id, provider, instance_id, name, region, zone, instance_type, status, public_ip, private_ip, os_name, tags_json, fetched_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, '{}', ?)",
+                (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], now_iso),
+            )
+        con.commit()
+        con.close()
+        rc, body = run(binary, "cloud", "instances", "--account", "test-ali")
+        expect(rc == 0 and len(body["data"]["instances"]) == 3, f"cloud instances: {body}")
+        by_id = {item["instance_id"]: item for item in body["data"]["instances"]}
+        mock_hosts = {"mock", "keymock"}
+        expect(by_id["i-pub"]["linked_host_name"] in mock_hosts and by_id["i-pub"]["link_reason"] == "public_ip", by_id["i-pub"])
+        expect(by_id["i-priv"]["linked_host_name"] in mock_hosts and by_id["i-priv"]["link_reason"] == "private_ip", by_id["i-priv"])
+        expect(by_id["i-orphan"]["linked_host_name"] is None, by_id["i-orphan"])
+
+        rc, body = run(binary, "cloud", "cost", "--account", "test-ali", "--period", "2026-13")
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad period: {body}")
+        rc, body = run(binary, "cloud", "sync", "--account", "no-such-account")
+        expect(rc == 1 and body["error"]["code"] == "not_found", f"sync unknown account: {body}")
+        rc, body = run(binary, "cloud", "account", "remove", "test-ali")
+        expect(rc == 0 and body["ok"], f"cloud account remove: {body}")
+        rc, body = run(binary, "cloud", "instances")
+        expect(rc == 0 and body["data"]["instances"] == [], "instances removed with account")
+        rc, body = run(binary, "vault", "list")
+        expect(f"cloud:{cloud_account['id']}:secret" not in body["data"]["keys"], "cloud secret removed")
+
+        # 7e. registry source + service instances + architecture graph (local storage, no Nacos server)
+        rc, body = run(
+            binary,
+            "registry", "source", "add",
+            "--name", "nacos-test",
+            "--provider", "nacos",
+            "--server-url", "http://127.0.0.1:8848/nacos/",
+            "--namespace", "dev",
+            "--group", "DEFAULT_GROUP",
+            "--username", "nacos",
+            "--password", "NacosPass123",
+        )
+        expect(rc == 0 and body["ok"], f"registry source add: {rc} {body}")
+        reg = body["data"]
+        expect(reg["server_url"] == "http://127.0.0.1:8848", f"url normalized: {reg}")
+        expect(reg["namespace"] == "dev" and reg["username"] == "nacos", reg)
+        expect("NacosPass123" not in json.dumps(body), "registry password leaked")
+        rc, body = run(binary, "vault", "list")
+        expect(f"registry:{reg['id']}:password" in body["data"]["keys"], "registry password in vault")
+        rc, body = run(
+            binary, "registry", "source", "add",
+            "--name", "bad-url", "--provider", "nacos", "--server-url", "127.0.0.1:8848",
+        )
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad url: {body}")
+        rc, body = run(
+            binary, "registry", "source", "add",
+            "--name", "no-pass", "--provider", "nacos",
+            "--server-url", "http://127.0.0.1:8848", "--username", "nacos",
+        )
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"username without password: {body}")
+
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        reg_rows = [
+            (reg["id"], "dev", "DEFAULT_GROUP", "order-service", "127.0.0.1", 8080, 1, 1, 1.0, "DEFAULT", "{}", now_iso),
+            (reg["id"], "dev", "DEFAULT_GROUP", "order-service", "10.9.9.9", 8080, 0, 1, None, "DEFAULT", "{}", now_iso),
+            (reg["id"], "dev", "DEFAULT_GROUP", "payment-service", "10.0.0.77", 9090, 1, 1, None, "DEFAULT", "{}", now_iso),
+        ]
+        con.executemany(
+            "INSERT OR REPLACE INTO registry_service_instances (registry_id, namespace, group_name, service, ip, port, healthy, enabled, weight, cluster, metadata_json, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            reg_rows,
+        )
+        con.commit()
+        con.close()
+
+        rc, body = run(binary, "registry", "services", "--source", "nacos-test")
+        expect(rc == 0 and len(body["data"]["services"]) == 2, f"registry services: {body}")
+        order_svc = [x for x in body["data"]["services"] if x["service"] == "order-service"][0]
+        expect(order_svc["instance_count"] == 2 and order_svc["healthy_count"] == 1, order_svc)
+        rc, body = run(binary, "registry", "instances", "--source", "nacos-test")
+        expect(rc == 0 and len(body["data"]["instances"]) == 3, f"registry instances: {body}")
+        linked = [x for x in body["data"]["instances"] if x["ip"] == "127.0.0.1"][0]
+        expect(linked["linked_host_name"] in mock_hosts and linked["link_reason"] == "ip", linked)
+        unlinked = [x for x in body["data"]["instances"] if x["ip"] == "10.0.0.77"][0]
+        expect(unlinked["linked_host_name"] is None, unlinked)
+        rc, body = run(binary, "registry", "sync", "--source", "no-such-source")
+        expect(rc == 1 and body["error"]["code"] == "not_found", f"sync unknown registry: {body}")
+
+        # architecture graph: add a cloud account (no instances) + verify nodes/edges
+        rc, body = run(
+            binary, "cloud", "account", "add", "--name", "arch-cloud",
+            "--provider", "tencent", "--access-key-id", "TCAK-ARCH", "--secret-access-key", "arch-secret",
+        )
+        expect(rc == 0 and body["ok"], f"arch cloud account: {body}")
+        arch_account_id = body["data"]["id"]
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        con.execute(
+            "INSERT OR REPLACE INTO cloud_resources (account_id, provider, resource_type, resource_id, name, region, status, data_json, fetched_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (arch_account_id, "tencent", "obs_bucket", "bucket-1", "bucket-1", "ap-guangzhou", None, '{"location":"ap-guangzhou"}', now_iso),
+        )
+        con.commit()
+        con.close()
+        rc, body = run(binary, "architecture", "graph")
+        expect(rc == 0 and body["ok"], f"architecture graph: {rc} {body}")
+        expect("arch-secret" not in json.dumps(body) and "NacosPass123" not in json.dumps(body), "secret leaked in graph")
+        graph = body["data"]
+        kinds = {}
+        for node in graph["nodes"]:
+            kinds[node["kind"]] = kinds.get(node["kind"], 0) + 1
+        # cloud account is a filter attribute, never a graph node
+        expect(kinds.get("cloud_account", 0) == 0, kinds)
+        expect(kinds.get("cloud_obs_bucket", 0) == 1, kinds)
+        obs_node = next(n for n in graph["nodes"] if n["kind"] == "cloud_obs_bucket")
+        expect(obs_node["meta"].get("account_id") == arch_account_id, obs_node)
+        expect(obs_node["meta"].get("account_name") == "arch-cloud", obs_node)
+        expect(kinds.get("host", 0) >= 1, kinds)
+        expect(kinds.get("registry", 0) == 1 and kinds.get("service", 0) == 2, kinds)
+        expect(kinds.get("service_instance", 0) == 3, kinds)
+        edge_kinds = {}
+        for edge in graph["edges"]:
+            edge_kinds[edge["kind"]] = edge_kinds.get(edge["kind"], 0) + 1
+        expect(edge_kinds.get("belongs_to", 0) == 0, edge_kinds)
+        expect(edge_kinds.get("registered_in", 0) == 2, edge_kinds)
+        expect(edge_kinds.get("instance_of", 0) == 3, edge_kinds)
+        expect(edge_kinds.get("runs_on", 0) == 1, edge_kinds)
+
+        rc, body = run(binary, "registry", "source", "remove", "nacos-test")
+        expect(rc == 0 and body["ok"], f"registry remove: {body}")
+        rc, body = run(binary, "vault", "list")
+        expect(f"registry:{reg['id']}:password" not in body["data"]["keys"], "registry secret removed")
+        rc, body = run(binary, "registry", "instances")
+        expect(rc == 0 and body["data"]["instances"] == [], "registry instances removed")
+        rc, body = run(binary, "cloud", "account", "remove", "arch-cloud")
+        expect(rc == 0 and body["ok"], "remove arch cloud account")
+
+        # 8. host key mismatch is a hard error and stored fingerprint is not overwritten
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        con.execute(
+            "UPDATE known_hosts SET fingerprint = ? WHERE host = ? AND port = ?",
+            ("SHA256:WRONG", "127.0.0.1", PORT),
+        )
+        con.commit()
+        con.close()
+        rc, body = run(binary, "host", "test", "mock")
+        expect(rc == 1 and "mismatch" in body["error"]["message"], f"mismatch error: {body}")
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        stored = con.execute(
+            "SELECT fingerprint FROM known_hosts WHERE host = ? AND port = ?", ("127.0.0.1", PORT)
+        ).fetchone()[0]
+        con.close()
+        expect(stored == "SHA256:WRONG", "mismatched fingerprint must not be overwritten")
+
+        # 9. remove host also removes its vault credential
+        rc, body = run(binary, "host", "remove", "mock")
+        expect(rc == 0 and body["ok"], "host remove")
+        rc, body = run(binary, "vault", "list")
+        expect(f"host:{host_id}:password" not in body["data"]["keys"], "host secret cleaned up")
+        expect("demo:secret" in body["data"]["keys"], "unrelated secret kept")
+
+        # 10. known-hosts remove
+        rc, body = run(binary, "known-hosts", "remove", "127.0.0.1", "--port", str(PORT))
+        expect(rc == 0 and body["data"]["removed"] is True, f"known-hosts remove: {body}")
+        rc, body = run(binary, "known-hosts", "list")
+        expect(rc == 0 and body["data"]["known_hosts"] == [], f"known-hosts empty: {body}")
+
+        # 11. ssh config import
+        import_dir = ROOT / "test" / "tmp" / "smoke-import"
+        import_dir.mkdir(parents=True, exist_ok=True)
+        key_file = import_dir / "id_test"
+        key_file.write_text("dummy-key-material", encoding="utf-8")
+        missing_key = import_dir / "id_missing"
+        config_file = import_dir / "config"
+        config_file.write_text(
+            f"""
+Host imported-mock
+    HostName 127.0.0.1
+    Port {PORT}
+    User root
+    IdentityFile {key_file}
+
+Host no-key
+    HostName 10.9.9.9
+    IdentityFile {missing_key}
+
+Host wildcard-*
+    HostName 10.0.0.1
+""",
+            encoding="utf-8",
+        )
+        rc, body = run(binary, "host", "import", "--file", str(config_file))
+        expect(rc == 0 and body["ok"], f"host import: {body}")
+        summary = body["data"]
+        expect(summary["added"] == ["imported-mock"], f"import added: {summary}")
+        expect(
+            len(summary["skipped"]) == 1 and summary["skipped"][0]["name"] == "no-key",
+            f"import skipped: {summary}",
+        )
+        rc, body = run(binary, "host", "list")
+        names = {h["name"]: h for h in body["data"]["hosts"]}
+        expect(
+            "imported-mock" in names and "ssh-config" in names["imported-mock"]["tags"],
+            names.get("imported-mock"),
+        )
+        # importing again skips the already-existing host
+        rc, body = run(binary, "host", "import", "--file", str(config_file))
+        expect(
+            rc == 0
+            and body["data"]["added"] == []
+            and any(s["reason"] == "host name already exists" for s in body["data"]["skipped"]),
+            f"second import: {body}",
+        )
+
+        print("ALL SMOKE TESTS PASSED")
+    finally:
+        try:
+            httpd.shutdown()
+            httpd.server_close()
+        except Exception:
+            pass
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,18 @@
+[package]
+name = "mediterranean-adapter-cloud-tencent"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "adapter_cloud_tencent"
+path = "src/lib.rs"
+
+[dependencies]
+mediterranean-domain.workspace = true
+mediterranean-ports.workspace = true
+mediterranean-adapter-cloud-common.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true

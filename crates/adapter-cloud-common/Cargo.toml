@@ -1,0 +1,16 @@
+[package]
+name = "mediterranean-adapter-cloud-common"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "cloud_common"
+path = "src/lib.rs"
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+hmac.workspace = true
+reqwest.workspace = true
+sha1.workspace = true
+sha2.workspace = true

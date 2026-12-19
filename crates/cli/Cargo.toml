@@ -1,0 +1,20 @@
+[package]
+name = "mediterranean-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "mediterranean"
+path = "src/main.rs"
+
+[dependencies]
+mediterranean-application.workspace = true
+mediterranean-domain.workspace = true
+mediterranean-ports.workspace = true
+mediterranean-bootstrap.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

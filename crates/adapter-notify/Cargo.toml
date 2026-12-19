@@ -1,0 +1,17 @@
+[package]
+name = "mediterranean-adapter-notify"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "adapter_notify"
+path = "src/lib.rs"
+
+[dependencies]
+mediterranean-ports.workspace = true
+mediterranean-adapter-cloud-common.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true

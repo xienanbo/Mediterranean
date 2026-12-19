@@ -1,0 +1,16 @@
+[package]
+name = "mediterranean-ports"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "ports"
+path = "src/lib.rs"
+
+[dependencies]
+mediterranean-domain.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

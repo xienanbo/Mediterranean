@@ -1,0 +1,15 @@
+[package]
+name = "mediterranean-adapter-policy"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "adapter_policy"
+path = "src/lib.rs"
+
+[dependencies]
+mediterranean-domain.workspace = true
+mediterranean-ports.workspace = true
+regex.workspace = true
+serde.workspace = true
+toml.workspace = true

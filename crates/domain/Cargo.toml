@@ -1,0 +1,14 @@
+[package]
+name = "mediterranean-domain"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "domain"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
