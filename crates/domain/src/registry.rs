@@ -5,10 +5,6 @@ use serde::{Deserialize, Serialize};
 
 pub const REGISTRY_PROVIDERS: [&str; 1] = ["nacos"];
 
-fn default_group() -> String {
-    "DEFAULT_GROUP".to_string()
-}
-
 /// A registry server configuration (Nacos today, other registries later).
 /// Password (if any) lives in the vault under `registry:<id>:password`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,12 +13,9 @@ pub struct RegistrySource {
     pub name: String,
     pub provider: String,
     /// Normalized base URL without trailing slash or `/nacos` suffix.
+    /// A source represents a single registry connection; namespaces and
+    /// groups are discovered during sync instead of being configured here.
     pub server_url: String,
-    /// Empty means the public namespace.
-    #[serde(default)]
-    pub namespace: String,
-    #[serde(default = "default_group")]
-    pub group: String,
     pub username: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -42,5 +35,24 @@ pub struct ServiceInstance {
     pub cluster: String,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// A configuration item discovered from a registry/config center (Nacos).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RegistryConfig {
+    pub registry_id: String,
+    pub namespace: String,
+    pub group: String,
+    pub data_id: String,
+    pub config_type: String,
+    #[serde(default)]
+    pub app_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub md5: Option<String>,
     pub fetched_at: DateTime<Utc>,
 }

@@ -307,6 +307,38 @@ impl CloudProvider for AliyunCloud {
         Ok(out)
     }
 
+    async fn test_connection(
+        &self,
+        creds: &CloudCredentials,
+        regions: &[String],
+    ) -> Result<String, PortError> {
+        let region = regions
+            .first()
+            .map(String::as_str)
+            .unwrap_or("cn-hangzhou");
+        let params = rpc_params(
+            "DescribeInstances",
+            ECS_VERSION,
+            creds,
+            &[
+                ("RegionId", region.to_string()),
+                ("PageSize", "1".to_string()),
+                ("PageNumber", "1".to_string()),
+            ],
+        );
+        let json = call_rpc(
+            &self.client,
+            &format!("https://ecs.{region}.aliyuncs.com/"),
+            params,
+            &creds.secret_access_key,
+        )
+        .await?;
+        let total = json["TotalCount"].as_u64().unwrap_or(0);
+        Ok(format!(
+            "连接成功：阿里云鉴权通过，{region} 共 {total} 台 ECS 实例"
+        ))
+    }
+
     async fn get_costs(
         &self,
         creds: &CloudCredentials,

@@ -199,6 +199,8 @@ enum CloudAccountCmd {
         #[arg(long, value_delimiter = ',')]
         regions: Vec<String>,
     },
+    /// Update an existing cloud account (omitted secret keeps the stored one)
+    Edit(CloudAccountEditArgs),
     /// List cloud accounts
     List,
     /// Remove a cloud account (also deletes its synced instances/costs and secret)
@@ -206,6 +208,48 @@ enum CloudAccountCmd {
         /// Account name or id
         reference: String,
     },
+    /// Test cloud API connectivity (saved account, or unsaved parameters)
+    Test(CloudAccountTestArgs),
+}
+
+#[derive(Args, Debug)]
+struct CloudAccountEditArgs {
+    /// Account name or id
+    reference: String,
+    /// New unique account name
+    #[arg(long)]
+    name: Option<String>,
+    /// New provider: aliyun | huawei | tencent
+    #[arg(long)]
+    provider: Option<String>,
+    /// New AccessKey ID / SecretId
+    #[arg(long)]
+    access_key_id: Option<String>,
+    /// New secret key (stored encrypted; omit to keep the current one)
+    #[arg(long)]
+    secret_access_key: Option<String>,
+    /// Replace comma-separated region list (pass empty string to use provider default)
+    #[arg(long, value_delimiter = ',')]
+    regions: Option<Vec<String>>,
+}
+
+#[derive(Args, Debug)]
+struct CloudAccountTestArgs {
+    /// Saved account name or id (omit when testing unsaved fields; when
+    /// combined with overrides, its stored secret is reused if omitted)
+    reference: Option<String>,
+    /// Provider for an unsaved test: aliyun | huawei | tencent
+    #[arg(long)]
+    provider: Option<String>,
+    /// AccessKey ID / SecretId for an unsaved test
+    #[arg(long)]
+    access_key_id: Option<String>,
+    /// Secret key for an unsaved test (not saved)
+    #[arg(long)]
+    secret_access_key: Option<String>,
+    /// Comma-separated regions for the test (optional)
+    #[arg(long, value_delimiter = ',')]
+    regions: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -233,11 +277,20 @@ enum RegistryCmd {
         #[arg(long)]
         source: Option<String>,
     },
+    /// List synced configuration items (Nacos config center)
+    Configs {
+        /// Filter by source name or id
+        #[arg(long)]
+        source: Option<String>,
+        /// Filter by namespace
+        #[arg(long)]
+        namespace: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
 enum RegistrySourceCmd {
-    /// Add a registry source (password, if any, is stored encrypted in the vault)
+    /// Add a registry connection (namespaces/groups are discovered on sync; password is stored encrypted)
     Add {
         /// Unique source name
         #[arg(long)]
@@ -248,12 +301,6 @@ enum RegistrySourceCmd {
         /// Server URL, e.g. http://127.0.0.1:8848 (a trailing /nacos is stripped)
         #[arg(long)]
         server_url: String,
-        /// Namespace id (default: public)
-        #[arg(long, default_value = "")]
-        namespace: String,
-        /// Group name (default: DEFAULT_GROUP)
-        #[arg(long)]
-        group: Option<String>,
         /// Optional username for Nacos auth
         #[arg(long)]
         username: Option<String>,
@@ -261,6 +308,8 @@ enum RegistrySourceCmd {
         #[arg(long)]
         password: Option<String>,
     },
+    /// Update a registry connection (omitted fields stay; --username "" clears auth)
+    Edit(RegistrySourceEditArgs),
     /// List registry sources
     List,
     /// Remove a registry source (also deletes synced instances and secret)
@@ -268,12 +317,56 @@ enum RegistrySourceCmd {
         /// Source name or id
         reference: String,
     },
+    /// Test registry connectivity (saved source, or unsaved parameters)
+    Test(RegistrySourceTestArgs),
+}
+
+#[derive(Args, Debug)]
+struct RegistrySourceEditArgs {
+    /// Source name or id
+    reference: String,
+    /// New unique source name
+    #[arg(long)]
+    name: Option<String>,
+    /// New provider (default: nacos)
+    #[arg(long)]
+    provider: Option<String>,
+    /// New server URL (trailing /nacos is stripped)
+    #[arg(long)]
+    server_url: Option<String>,
+    /// New username (empty string clears auth and the stored password)
+    #[arg(long)]
+    username: Option<String>,
+    /// New password (stored encrypted; omit to keep the current one)
+    #[arg(long)]
+    password: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct RegistrySourceTestArgs {
+    /// Saved source name or id (omit when testing unsaved fields; when
+    /// combined with overrides, its stored password is reused if omitted)
+    reference: Option<String>,
+    /// Provider for an unsaved test (default: nacos)
+    #[arg(long)]
+    provider: Option<String>,
+    /// Server URL for an unsaved test
+    #[arg(long)]
+    server_url: Option<String>,
+    /// Username for an unsaved test (empty string = no auth)
+    #[arg(long)]
+    username: Option<String>,
+    /// Password for an unsaved test (not saved)
+    #[arg(long)]
+    password: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
 enum ArchitectureCmd {
     /// Print the unified architecture graph (nodes + edges) as JSON
     Graph,
+    /// Collect current runtime metrics (cloud monitor + SSH) and live traffic
+    Runtime,
 }
 
 #[derive(Subcommand, Debug)]
@@ -744,13 +837,18 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                         }
                         for host in &hosts {
                             println!(
-                                "{}  {}@{}:{}  [{}]  {}",
+                                "{}  {}@{}:{}  [{}]  {}{}",
                                 host.name,
                                 host.username,
                                 host.address,
                                 host.port,
                                 host.id,
-                                host.tags.join(",")
+                                host.tags.join(","),
+                                if host.is_cloud_managed() {
+                                    "  [cloud-managed]"
+                                } else {
+                                    ""
+                                }
                             );
                         }
                     },
@@ -1072,6 +1170,34 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                         );
                     })?
                 }
+                CloudAccountCmd::Edit(args) => {
+                    let account = app
+                        .update_cloud_account(
+                            &args.reference,
+                            application::CloudAccountUpdate {
+                                name: args.name,
+                                provider: args.provider,
+                                access_key_id: args.access_key_id,
+                                secret_access_key: args.secret_access_key,
+                                regions: args.regions,
+                            },
+                        )
+                        .await?;
+                    emit(json_mode, &account, started, |account| {
+                        println!(
+                            "updated cloud account '{}' provider={} ak={} id={} regions={}",
+                            account.name,
+                            account.provider,
+                            account.access_key_id,
+                            account.id,
+                            if account.regions.is_empty() {
+                                "(provider default)".to_string()
+                            } else {
+                                account.regions.join(",")
+                            }
+                        );
+                    })?
+                }
                 CloudAccountCmd::List => {
                     let accounts = app.list_cloud_accounts().await?;
                     emit(
@@ -1100,6 +1226,65 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     emit(json_mode, &removed, started, |account| {
                         println!("removed cloud account '{}' ({})", account.name, account.id);
                     })?
+                }
+                CloudAccountCmd::Test(args) => {
+                    let saved = args.reference.is_some()
+                        && args.provider.is_none()
+                        && args.access_key_id.is_none()
+                        && args.secret_access_key.is_none()
+                        && args.regions.is_empty();
+                    let message = if saved {
+                        let reference = args.reference.clone().unwrap_or_default();
+                        app.test_cloud_account(&reference).await?
+                    } else if let Some(reference) = args.reference.clone() {
+                        let existing = app.resolve_cloud_account(&reference).await?;
+                        let provider = args.provider.unwrap_or(existing.provider);
+                        let access_key_id = args
+                            .access_key_id
+                            .unwrap_or(existing.access_key_id);
+                        let regions = if args.regions.is_empty() {
+                            existing.regions
+                        } else {
+                            args.regions
+                        };
+                        app.test_cloud_account_draft(application::TestCloudAccountInput {
+                            existing_id: Some(reference),
+                            provider,
+                            access_key_id,
+                            secret_access_key: args.secret_access_key,
+                            regions,
+                        })
+                        .await?
+                    } else {
+                        let provider = args.provider.ok_or_else(|| {
+                            CliFailure::new(
+                                "invalid_input",
+                                EXIT_INVALID_INPUT,
+                                "--provider is required when testing without a saved account",
+                            )
+                        })?;
+                        let access_key_id = args.access_key_id.ok_or_else(|| {
+                            CliFailure::new(
+                                "invalid_input",
+                                EXIT_INVALID_INPUT,
+                                "--access-key-id is required when testing without a saved account",
+                            )
+                        })?;
+                        app.test_cloud_account_draft(application::TestCloudAccountInput {
+                            existing_id: None,
+                            provider,
+                            access_key_id,
+                            secret_access_key: args.secret_access_key,
+                            regions: args.regions,
+                        })
+                        .await?
+                    };
+                    emit(
+                        json_mode,
+                        json!({ "message": message, "saved": saved }),
+                        started,
+                        |_| println!("{message}"),
+                    )?
                 }
             },
             CloudCmd::Sync { account, period } => {
@@ -1193,8 +1378,6 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     name,
                     provider,
                     server_url,
-                    namespace,
-                    group,
                     username,
                     password,
                 } => {
@@ -1203,24 +1386,41 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             name,
                             provider,
                             server_url,
-                            namespace,
-                            group,
                             username,
                             password,
                         })
                         .await?;
                     emit(json_mode, &source, started, |source| {
                         println!(
-                            "added registry source '{}' provider={} url={} namespace={} group={} id={}",
+                            "added registry source '{}' provider={} url={} auth={} id={}",
                             source.name,
                             source.provider,
                             source.server_url,
-                            if source.namespace.is_empty() {
-                                "public"
-                            } else {
-                                &source.namespace
+                            source.username.as_deref().unwrap_or("none"),
+                            source.id
+                        );
+                    })?
+                }
+                RegistrySourceCmd::Edit(args) => {
+                    let source = app
+                        .update_registry_source(
+                            &args.reference,
+                            application::RegistrySourceUpdate {
+                                name: args.name,
+                                provider: args.provider,
+                                server_url: args.server_url,
+                                username: args.username,
+                                password: args.password,
                             },
-                            source.group,
+                        )
+                        .await?;
+                    emit(json_mode, &source, started, |source| {
+                        println!(
+                            "updated registry source '{}' provider={} url={} auth={} id={}",
+                            source.name,
+                            source.provider,
+                            source.server_url,
+                            source.username.as_deref().unwrap_or("none"),
                             source.id
                         );
                     })?
@@ -1237,16 +1437,11 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             }
                             for source in &sources {
                                 println!(
-                                    "{}  provider={}  url={}  namespace={}  group={}  id={}",
+                                    "{}  provider={}  url={}  auth={}  id={}",
                                     source.name,
                                     source.provider,
                                     source.server_url,
-                                    if source.namespace.is_empty() {
-                                        "public"
-                                    } else {
-                                        &source.namespace
-                                    },
-                                    source.group,
+                                    source.username.as_deref().unwrap_or("none"),
                                     source.id
                                 );
                             }
@@ -1258,6 +1453,53 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     emit(json_mode, &removed, started, |source| {
                         println!("removed registry source '{}' ({})", source.name, source.id);
                     })?
+                }
+                RegistrySourceCmd::Test(args) => {
+                    let saved = args.reference.is_some()
+                        && args.provider.is_none()
+                        && args.server_url.is_none()
+                        && args.username.is_none()
+                        && args.password.is_none();
+                    let message = if saved {
+                        let reference = args.reference.clone().unwrap_or_default();
+                        app.test_registry_source(&reference).await?
+                    } else if let Some(reference) = args.reference.clone() {
+                        let existing = app.resolve_registry_source(&reference).await?;
+                        let provider = args.provider.unwrap_or(existing.provider);
+                        let server_url = args.server_url.unwrap_or(existing.server_url);
+                        app.test_registry_source_draft(application::TestRegistrySourceInput {
+                            existing_id: Some(reference),
+                            provider,
+                            server_url,
+                            username: args.username,
+                            password: args.password,
+                        })
+                        .await?
+                    } else {
+                        let server_url = args.server_url.ok_or_else(|| {
+                            CliFailure::new(
+                                "invalid_input",
+                                EXIT_INVALID_INPUT,
+                                "--server-url is required when testing without a saved source",
+                            )
+                        })?;
+                        app.test_registry_source_draft(application::TestRegistrySourceInput {
+                            existing_id: None,
+                            provider: args
+                                .provider
+                                .unwrap_or_else(|| "nacos".to_string()),
+                            server_url,
+                            username: args.username,
+                            password: args.password,
+                        })
+                        .await?
+                    };
+                    emit(
+                        json_mode,
+                        json!({ "message": message, "saved": saved }),
+                        started,
+                        |_| println!("{message}"),
+                    )?
                 }
             },
             RegistryCmd::Sync { source } => {
@@ -1272,12 +1514,18 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                         }
                         for result in &results {
                             println!(
-                                "{} [{}]: {} services, {} instances ({} healthy)",
+                                "{} [{}]: {} services, {} instances ({} healthy), {} configs, namespaces={}",
                                 result.source_name,
                                 result.provider,
                                 result.service_count,
                                 result.instance_count,
-                                result.healthy_count
+                                result.healthy_count,
+                                result.config_count,
+                                if result.namespaces.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    result.namespaces.join(",")
+                                }
                             );
                         }
                     },
@@ -1337,6 +1585,32 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     },
                 )?
             }
+            RegistryCmd::Configs { source, namespace } => {
+                let configs = app
+                    .list_registry_configs(source.as_deref(), namespace.as_deref())
+                    .await?;
+                emit(
+                    json_mode,
+                    json!({ "configs": &configs }),
+                    started,
+                    |_| {
+                        if configs.is_empty() {
+                            println!("no synced configs (run `registry sync` first)");
+                        }
+                        for config in &configs {
+                            println!(
+                                "{} / {} / {} [{}] {} bytes (fetched {})",
+                                config.namespace,
+                                config.group,
+                                config.data_id,
+                                config.config_type,
+                                config.content.len(),
+                                config.fetched_at.to_rfc3339()
+                            );
+                        }
+                    },
+                )?
+            }
         },
         Commands::Architecture { command } => match command {
             ArchitectureCmd::Graph => {
@@ -1355,6 +1629,25 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                         println!("  {kind}: {count}");
                     }
                 })?
+            }
+            ArchitectureCmd::Runtime => {
+                let runtime = app.get_architecture_runtime().await?;
+                emit(
+                    json_mode,
+                    &runtime,
+                    started,
+                    |runtime| {
+                        println!(
+                            "architecture runtime: {} metric samples, {} traffic flows, {} warnings",
+                            runtime.metrics.len(),
+                            runtime.traffic.len(),
+                            runtime.warnings.len()
+                        );
+                        for warning in &runtime.warnings {
+                            println!("  warning: {warning}");
+                        }
+                    },
+                )?
             }
         },
         Commands::Alert { command } => match command {

@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
-use domain::{AuthMethod, DomainEvent, Host};
+use domain::{AuthMethod, CloudAccount, CloudInstance, DomainEvent, Host};
 use ports::SshTarget;
 use uuid::Uuid;
 
@@ -84,6 +84,7 @@ fn auth_secret_refs(auth: &AuthMethod) -> BTreeSet<String> {
     match auth {
         AuthMethod::Password { secret_ref } => BTreeSet::from([secret_ref.clone()]),
         AuthMethod::PrivateKey { passphrase_ref, .. } => passphrase_ref.iter().cloned().collect(),
+        AuthMethod::None => BTreeSet::new(),
     }
 }
 
@@ -146,6 +147,10 @@ impl App {
             username,
             auth,
             tags: normalize_tags(input.tags),
+            managed_by: None,
+            cloud_account_id: None,
+            cloud_provider: None,
+            cloud_instance_id: None,
             created_at: now,
             updated_at: now,
         };
@@ -251,6 +256,7 @@ impl App {
                         passphrase_ref,
                     }
                 }
+                AuthMethod::None => existing.auth.clone(),
             }
         };
 
@@ -266,6 +272,10 @@ impl App {
             username,
             auth,
             tags,
+            managed_by: existing.managed_by.clone(),
+            cloud_account_id: existing.cloud_account_id.clone(),
+            cloud_provider: existing.cloud_provider.clone(),
+            cloud_instance_id: existing.cloud_instance_id.clone(),
             created_at: existing.created_at,
             updated_at: Utc::now(),
         };
@@ -301,6 +311,12 @@ impl App {
 
     pub async fn remove_host(&self, reference: &str) -> Result<Host, AppError> {
         let host = self.resolve_host(reference).await?;
+        if host.is_cloud_managed() {
+            return Err(AppError::InvalidInput(format!(
+                "host '{}' was auto-created from cloud sync and cannot be removed; edit it to configure SSH credentials instead",
+                host.name
+            )));
+        }
         self.hosts.delete(&host.id).await?;
         // Best-effort cleanup of credentials belonging to the host.
         for secret_ref in auth_secret_refs(&host.auth) {
@@ -464,6 +480,10 @@ impl App {
                     private_key_passphrase: None,
                 })
             }
+            AuthMethod::None => Err(AppError::Vault(format!(
+                "host '{}' was auto-created from cloud sync and has no SSH credential yet; edit the host to set a password or private key",
+                host.name
+            ))),
             AuthMethod::PrivateKey {
                 path,
                 passphrase_ref,
@@ -482,5 +502,159 @@ impl App {
                 })
             }
         }
+    }
+
+    /// Ensure every synced cloud instance has a corresponding host entry.
+    /// Auto-created hosts are marked `managed_by=cloud` and cannot be removed.
+    pub async fn reconcile_cloud_hosts(&self) -> Result<usize, AppError> {
+        let accounts = self.cloud_store.list_accounts().await?;
+        let mut created = 0;
+        for account in accounts {
+            let instances = self
+                .cloud_store
+                .list_instances(Some(&account.id))
+                .await?;
+            created += self
+                .reconcile_cloud_hosts_for_account(&account, &instances)
+                .await?;
+        }
+        Ok(created)
+    }
+
+    /// Reconcile cloud-managed workbench hosts for one cloud account.
+    pub(crate) async fn reconcile_cloud_hosts_for_account(
+        &self,
+        account: &CloudAccount,
+        instances: &[CloudInstance],
+    ) -> Result<usize, AppError> {
+        let hosts = self.hosts.list().await?;
+        let mut managed: BTreeMap<(String, String), Host> = BTreeMap::new();
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        for host in &hosts {
+            names.insert(host.name.clone());
+            if host.is_cloud_managed() {
+                if let (Some(account_id), Some(instance_id)) = (
+                    host.cloud_account_id.as_deref(),
+                    host.cloud_instance_id.as_deref(),
+                ) {
+                    managed.insert(
+                        (account_id.to_string(), instance_id.to_string()),
+                        host.clone(),
+                    );
+                }
+            }
+        }
+        let mut created = 0usize;
+        for instance in instances {
+            let address = instance
+                .public_ip
+                .clone()
+                .filter(|ip| !ip.trim().is_empty())
+                .or_else(|| {
+                    instance
+                        .private_ip
+                        .clone()
+                        .filter(|ip| !ip.trim().is_empty())
+                })
+                .unwrap_or_default();
+            if address.is_empty() {
+                continue;
+            }
+            let key = (instance.account_id.clone(), instance.instance_id.clone());
+            if let Some(existing) = managed.remove(&key) {
+                let mut updated = existing.clone();
+                let mut changed = false;
+                if updated.address != address {
+                    updated.address = address;
+                    changed = true;
+                }
+                if updated.cloud_provider.as_deref() != Some(account.provider.as_str()) {
+                    updated.cloud_provider = Some(account.provider.clone());
+                    changed = true;
+                }
+                if updated.managed_by.as_deref() != Some("cloud") {
+                    updated.managed_by = Some("cloud".to_string());
+                    changed = true;
+                }
+                if changed {
+                    updated.updated_at = Utc::now();
+                    self.hosts.save(&updated).await?;
+                }
+                continue;
+            }
+            let raw_name = instance.name.trim().to_string();
+            let base = if raw_name.is_empty() {
+                instance
+                    .instance_id
+                    .chars()
+                    .take(12)
+                    .collect::<String>()
+            } else {
+                raw_name
+            };
+            let mut name = base.clone();
+            if names.contains(&name) {
+                name = format!("{base} ({})", account.name);
+            }
+            let mut suffix = 2;
+            while names.contains(&name) {
+                name = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            names.insert(name.clone());
+            let now = Utc::now();
+            let host = Host {
+                id: Uuid::new_v4().to_string(),
+                name,
+                address,
+                port: 22,
+                username: "root".to_string(),
+                auth: AuthMethod::None,
+                tags: vec![
+                    "cloud".to_string(),
+                    account.provider.clone(),
+                    instance.region.clone(),
+                    "auto".to_string(),
+                ],
+                managed_by: Some("cloud".to_string()),
+                cloud_account_id: Some(account.id.clone()),
+                cloud_provider: Some(account.provider.clone()),
+                cloud_instance_id: Some(instance.instance_id.clone()),
+                created_at: now,
+                updated_at: now,
+            };
+            self.hosts.save(&host).await?;
+            created += 1;
+        }
+        // Managed hosts whose instances disappeared from this account are
+        // removed automatically; user hosts are never touched.
+        for host in managed.values() {
+            if host.cloud_account_id.as_deref() == Some(account.id.as_str()) {
+                let _ = self.hosts.delete(&host.id).await;
+                for secret_ref in auth_secret_refs(&host.auth) {
+                    let _ = self.vault.delete(&secret_ref).await;
+                }
+            }
+        }
+        Ok(created)
+    }
+
+    /// Remove all cloud-managed hosts belonging to a deleted cloud account.
+    pub(crate) async fn remove_cloud_hosts_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<(), AppError> {
+        let hosts = self.hosts.list().await?;
+        for host in hosts {
+            if host.is_cloud_managed()
+                && host.cloud_account_id.as_deref() == Some(account_id)
+            {
+                let _ = self.hosts.delete(&host.id).await;
+                for secret_ref in auth_secret_refs(&host.auth) {
+                    let _ = self.vault.delete(&secret_ref).await;
+                }
+            }
+        }
+        Ok(())
     }
 }

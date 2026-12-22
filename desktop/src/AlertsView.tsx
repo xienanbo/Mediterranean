@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useMessageNotifier } from "./MessageCenter";
+import { formatTime } from "./lib/format";
+import { btnCls, btnGhostCls, inputCls } from "./lib/ui";
 
 interface NotificationChannel {
   id: string;
@@ -70,25 +73,22 @@ const SEVERITY_STYLES: Record<string, string> = {
   info: "bg-sky-900/60 text-sky-300",
 };
 
-const inputCls =
-  "w-full rounded bg-ink-800 border border-ink-600 px-2 py-1.5 text-xs outline-none focus:border-sky-500";
-const btnCls =
-  "rounded bg-sky-600 px-2.5 py-1 text-xs text-white hover:bg-sky-500 disabled:opacity-50";
-const btnGhostCls =
-  "rounded border border-ink-600 px-2.5 py-1 text-xs text-slate-300 hover:bg-ink-800 disabled:opacity-40";
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
-}
-
 export default function AlertsView() {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [rules, setRules] = useState<AlertRule[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const notify = useMessageNotifier();
+  const reportError = (title: string, err: unknown) => {
+    const text = String(err);
+    notify({
+      level: "error",
+      title,
+      summary: text.slice(0, 90),
+      content: text,
+      page: "预警",
+      pageId: "alerts",
+    });
+  };
   const [busy, setBusy] = useState(false);
 
   const [showChannelForm, setShowChannelForm] = useState(false);
@@ -118,13 +118,11 @@ export default function AlertsView() {
   }, []);
 
   useEffect(() => {
-    loadAll().catch((err) => setError(String(err)));
+    loadAll().catch((err) => reportError("加载预警数据失败", err));
   }, [loadAll]);
 
   async function submitChannel(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     setBusy(true);
     try {
       const channel = await invoke<NotificationChannel>("add_notification_channel", {
@@ -137,10 +135,16 @@ export default function AlertsView() {
       setChName("");
       setChUrl("");
       setChSecret("");
-      setNotice(`已添加通知渠道「${channel.name}」（${KIND_NAMES[channel.kind] ?? channel.kind}）`);
+      notify({
+        level: "success",
+        title: "通知渠道已添加",
+        summary: `「${channel.name}」（${KIND_NAMES[channel.kind] ?? channel.kind}）`,
+        page: "预警",
+        pageId: "alerts",
+      });
       await loadAll();
     } catch (err) {
-      setError(String(err));
+      reportError("添加通知渠道失败", err);
     } finally {
       setBusy(false);
     }
@@ -148,21 +152,25 @@ export default function AlertsView() {
 
   async function removeChannel(channel: NotificationChannel) {
     if (!confirm(`确定删除通知渠道「${channel.name}」？其签名密钥也会被删除。`)) return;
-    setError(null);
     setBusy(true);
     try {
       await invoke("remove_notification_channel", { channelRef: channel.id });
       await loadAll();
+      notify({
+        level: "success",
+        title: "通知渠道已删除",
+        summary: `已移除「${channel.name}」`,
+        page: "预警",
+        pageId: "alerts",
+      });
     } catch (err) {
-      setError(String(err));
+      reportError("删除通知渠道失败", err);
     } finally {
       setBusy(false);
     }
   }
 
   async function testChannel(channel: NotificationChannel) {
-    setError(null);
-    setNotice(null);
     setBusy(true);
     try {
       const record = await invoke<AlertRecord>("test_notification_channel", {
@@ -171,13 +179,27 @@ export default function AlertsView() {
       });
       const delivery = record.deliveries[0];
       if (delivery?.ok) {
-        setNotice(`通道「${channel.name}」测试消息已发送`);
+        notify({
+          level: "success",
+          title: "测试消息已发送",
+          summary: `通道「${channel.name}」测试消息已发送`,
+          page: "预警",
+          pageId: "alerts",
+        });
       } else {
-        setError(`通道「${channel.name}」测试失败：${delivery?.error ?? "未知错误"}`);
+        const text = `通道「${channel.name}」测试失败：${delivery?.error ?? "未知错误"}`;
+        notify({
+          level: "error",
+          title: "通道测试失败",
+          summary: text.slice(0, 90),
+          content: text,
+          page: "预警",
+          pageId: "alerts",
+        });
       }
       await loadAll();
     } catch (err) {
-      setError(String(err));
+      reportError("测试通知渠道失败", err);
     } finally {
       setBusy(false);
     }
@@ -197,11 +219,16 @@ export default function AlertsView() {
 
   async function submitRule(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     const cooldown = Number(ruleCooldown);
     if (!Number.isInteger(cooldown) || cooldown < 0 || cooldown > 604800) {
-      setError("冷却时间需为 0-604800 的整数秒");
+      notify({
+        level: "warning",
+        title: "冷却时间不合法",
+        summary: "冷却时间需为 0-604800 的整数秒",
+        page: "预警",
+        pageId: "alerts",
+        key: "alerts-rule-cooldown-invalid",
+      });
       return;
     }
     setBusy(true);
@@ -215,10 +242,16 @@ export default function AlertsView() {
       });
       setShowRuleForm(false);
       setRuleName("");
-      setNotice(`已添加预警规则「${rule.name}」`);
+      notify({
+        level: "success",
+        title: "预警规则已添加",
+        summary: `「${rule.name}」`,
+        page: "预警",
+        pageId: "alerts",
+      });
       await loadAll();
     } catch (err) {
-      setError(String(err));
+      reportError("添加预警规则失败", err);
     } finally {
       setBusy(false);
     }
@@ -226,21 +259,25 @@ export default function AlertsView() {
 
   async function removeRule(rule: AlertRule) {
     if (!confirm(`确定删除预警规则「${rule.name}」？`)) return;
-    setError(null);
     setBusy(true);
     try {
       await invoke("remove_alert_rule", { ruleRef: rule.id });
       await loadAll();
+      notify({
+        level: "success",
+        title: "预警规则已删除",
+        summary: `已移除「${rule.name}」`,
+        page: "预警",
+        pageId: "alerts",
+      });
     } catch (err) {
-      setError(String(err));
+      reportError("删除预警规则失败", err);
     } finally {
       setBusy(false);
     }
   }
 
   async function sendTestThroughRules() {
-    setError(null);
-    setNotice(null);
     setBusy(true);
     try {
       const result = await invoke<AlertTriggerResult>("send_test_alert", {
@@ -256,10 +293,18 @@ export default function AlertsView() {
           );
         }
       }
-      setNotice(lines.join("\n"));
+      notify({
+        key: "alerts-test-through-rules",
+        level: result.alerts.length > 0 ? "success" : "info",
+        title: "测试事件已触发",
+        summary: lines[0],
+        content: lines.join("\n"),
+        page: "预警",
+        pageId: "alerts",
+      });
       await loadAll();
     } catch (err) {
-      setError(String(err));
+      reportError("发送测试预警失败", err);
     } finally {
       setBusy(false);
     }
@@ -278,23 +323,12 @@ export default function AlertsView() {
           </div>
         </div>
         <button
-          onClick={() => loadAll().catch((e) => setError(String(e)))}
+          onClick={() => loadAll().catch((e) => reportError("加载预警数据失败", e))}
           className={btnGhostCls}
         >
           刷新
         </button>
       </div>
-
-      {error && (
-        <div className="mb-3 whitespace-pre-wrap break-all rounded border border-rose-800 bg-rose-950/40 p-2 text-rose-300">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="mb-3 whitespace-pre-wrap break-all rounded border border-sky-800 bg-sky-950/40 p-2 text-sky-200">
-          {notice}
-        </div>
-      )}
 
       <section className="mb-5 rounded border border-ink-700 bg-ink-900 p-3">
         <div className="mb-2 flex items-center justify-between">

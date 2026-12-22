@@ -94,5 +94,7 @@ pub async fn build_app(
         alert_store,
         notifiers,
     );
+    // Ensure previously synced cloud ECS get their auto-managed workbench hosts.
+    let _ = app.reconcile_cloud_hosts().await;
     Ok(Arc::new(app))
 }

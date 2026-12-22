@@ -21,4 +21,7 @@ pub use host::{AuthMethod, Host};
 pub use known_host::KnownHost;
 pub use module::{ModuleInfo, ModuleParam};
 pub use policy::{PolicyCheckInput, PolicyDecision, PolicyEffect, PolicyRule};
-pub use registry::{REGISTRY_PROVIDERS, RegistrySource, ServiceInstance};
+pub use registry::{REGISTRY_PROVIDERS, RegistryConfig, RegistrySource, ServiceInstance};
+
+pub use architecture::{ArchitectureRuntime, NodeMetricSample, TopologyTraffic};
+pub use cloud::CloudInstanceMetrics;

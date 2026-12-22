@@ -1,5 +1,6 @@
 //! SQLite adapter: hosts and known-hosts persistence.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use chrono::{DateTime, Utc};
 use domain::{
     AlertDelivery, AlertRecord, AlertRule, AuthMethod, CloudAccount, CloudCostItem,
     CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost, NotificationChannel,
-    RegistrySource, ServiceInstance,
+    RegistryConfig, RegistrySource, ServiceInstance,
 };
 use ports::{AlertStore, CloudStore, HostRepository, KnownHostsStore, PortError, RegistryStore};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -44,6 +45,10 @@ impl SqliteStore {
                 username TEXT NOT NULL,
                 auth_json TEXT NOT NULL,
                 tags_json TEXT NOT NULL,
+                managed_by TEXT,
+                cloud_account_id TEXT,
+                cloud_provider TEXT,
+                cloud_instance_id TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )",
@@ -51,6 +56,27 @@ impl SqliteStore {
         .execute(&pool)
         .await
         .map_err(storage_err)?;
+        // Migration for databases created before cloud-managed host columns.
+        let host_columns: BTreeSet<String> = sqlx::query("PRAGMA table_info(hosts)")
+            .fetch_all(&pool)
+            .await
+            .map_err(storage_err)?
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        for (column, definition) in [
+            ("managed_by", "TEXT"),
+            ("cloud_account_id", "TEXT"),
+            ("cloud_provider", "TEXT"),
+            ("cloud_instance_id", "TEXT"),
+        ] {
+            if !host_columns.contains(column) {
+                sqlx::query(&format!("ALTER TABLE hosts ADD COLUMN {column} {definition}"))
+                    .execute(&pool)
+                    .await
+                    .map_err(storage_err)?;
+            }
+        }
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS known_hosts (
@@ -175,6 +201,25 @@ impl SqliteStore {
         .map_err(storage_err)?;
 
         sqlx::query(
+            "CREATE TABLE IF NOT EXISTS registry_configs (
+                registry_id TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                data_id TEXT NOT NULL,
+                config_type TEXT NOT NULL,
+                app_name TEXT,
+                description TEXT,
+                content TEXT NOT NULL,
+                md5 TEXT,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (registry_id, namespace, group_name, data_id)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
             "CREATE TABLE IF NOT EXISTS notification_channels (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
@@ -266,6 +311,16 @@ fn row_to_host(row: &sqlx::sqlite::SqliteRow) -> Result<Host, PortError> {
         username: row.try_get("username").map_err(storage_err)?,
         auth,
         tags,
+        managed_by: row.try_get::<Option<String>, _>("managed_by").map_err(storage_err)?,
+        cloud_account_id: row
+            .try_get::<Option<String>, _>("cloud_account_id")
+            .map_err(storage_err)?,
+        cloud_provider: row
+            .try_get::<Option<String>, _>("cloud_provider")
+            .map_err(storage_err)?,
+        cloud_instance_id: row
+            .try_get::<Option<String>, _>("cloud_instance_id")
+            .map_err(storage_err)?,
         created_at,
         updated_at,
     })
@@ -311,8 +366,9 @@ impl HostRepository for SqliteStore {
         let tags_json = serde_json::to_string(&host.tags)
             .map_err(|e| PortError::Storage(format!("encode host tags: {e}")))?;
         sqlx::query(
-            "INSERT INTO hosts (id, name, address, port, username, auth_json, tags_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO hosts (id, name, address, port, username, auth_json, tags_json,
+                managed_by, cloud_account_id, cloud_provider, cloud_instance_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 address = excluded.address,
@@ -320,6 +376,10 @@ impl HostRepository for SqliteStore {
                 username = excluded.username,
                 auth_json = excluded.auth_json,
                 tags_json = excluded.tags_json,
+                managed_by = excluded.managed_by,
+                cloud_account_id = excluded.cloud_account_id,
+                cloud_provider = excluded.cloud_provider,
+                cloud_instance_id = excluded.cloud_instance_id,
                 updated_at = excluded.updated_at",
         )
         .bind(&host.id)
@@ -329,6 +389,10 @@ impl HostRepository for SqliteStore {
         .bind(&host.username)
         .bind(&auth_json)
         .bind(&tags_json)
+        .bind(&host.managed_by)
+        .bind(&host.cloud_account_id)
+        .bind(&host.cloud_provider)
+        .bind(&host.cloud_instance_id)
         .bind(host.created_at.to_rfc3339())
         .bind(host.updated_at.to_rfc3339())
         .execute(&self.pool)
@@ -743,11 +807,27 @@ fn row_to_registry_source(row: &sqlx::sqlite::SqliteRow) -> Result<RegistrySourc
         name: row.try_get("name").map_err(storage_err)?,
         provider: row.try_get("provider").map_err(storage_err)?,
         server_url: row.try_get("server_url").map_err(storage_err)?,
-        namespace: row.try_get("namespace").map_err(storage_err)?,
-        group: row.try_get("group_name").map_err(storage_err)?,
         username: row.try_get("username").map_err(storage_err)?,
         created_at: parse_time(&created_raw)?,
         updated_at: parse_time(&updated_raw)?,
+    })
+}
+
+fn row_to_registry_config(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<RegistryConfig, PortError> {
+    let fetched_raw: String = row.try_get("fetched_at").map_err(storage_err)?;
+    Ok(RegistryConfig {
+        registry_id: row.try_get("registry_id").map_err(storage_err)?,
+        namespace: row.try_get("namespace").map_err(storage_err)?,
+        group: row.try_get("group_name").map_err(storage_err)?,
+        data_id: row.try_get("data_id").map_err(storage_err)?,
+        config_type: row.try_get("config_type").map_err(storage_err)?,
+        app_name: row.try_get("app_name").map_err(storage_err)?,
+        description: row.try_get("description").map_err(storage_err)?,
+        content: row.try_get("content").map_err(storage_err)?,
+        md5: row.try_get("md5").map_err(storage_err)?,
+        fetched_at: parse_time(&fetched_raw)?,
     })
 }
 
@@ -805,6 +885,9 @@ impl RegistryStore for SqliteStore {
     }
 
     async fn save_source(&self, source: &RegistrySource) -> Result<(), PortError> {
+        // `namespace` and `group_name` are legacy NOT NULL columns kept for
+        // database compatibility; a source is now a pure connection and both
+        // are discovered from Nacos during sync.
         sqlx::query(
             "INSERT INTO registry_sources
                 (id, name, provider, server_url, namespace, group_name, username, created_at, updated_at)
@@ -822,8 +905,8 @@ impl RegistryStore for SqliteStore {
         .bind(&source.name)
         .bind(&source.provider)
         .bind(&source.server_url)
-        .bind(&source.namespace)
-        .bind(&source.group)
+        .bind("")
+        .bind("")
         .bind(&source.username)
         .bind(source.created_at.to_rfc3339())
         .bind(source.updated_at.to_rfc3339())
@@ -836,6 +919,11 @@ impl RegistryStore for SqliteStore {
     async fn delete_source(&self, id: &str) -> Result<bool, PortError> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
         sqlx::query("DELETE FROM registry_service_instances WHERE registry_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        sqlx::query("DELETE FROM registry_configs WHERE registry_id = ?")
             .bind(id)
             .execute(&mut *tx)
             .await
@@ -911,6 +999,76 @@ impl RegistryStore for SqliteStore {
         }
         .map_err(storage_err)?;
         rows.iter().map(row_to_service_instance).collect()
+    }
+
+    async fn replace_configs(
+        &self,
+        registry_id: &str,
+        configs: &[RegistryConfig],
+    ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM registry_configs WHERE registry_id = ?")
+            .bind(registry_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        for config in configs {
+            sqlx::query(
+                "INSERT OR REPLACE INTO registry_configs
+                 (registry_id, namespace, group_name, data_id, config_type, app_name, description, content, md5, fetched_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&config.registry_id)
+            .bind(&config.namespace)
+            .bind(&config.group)
+            .bind(&config.data_id)
+            .bind(&config.config_type)
+            .bind(&config.app_name)
+            .bind(&config.description)
+            .bind(&config.content)
+            .bind(&config.md5)
+            .bind(config.fetched_at.to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_configs(
+        &self,
+        registry_id: Option<&str>,
+        namespace: Option<&str>,
+    ) -> Result<Vec<RegistryConfig>, PortError> {
+        let rows = match (registry_id, namespace) {
+            (Some(id), Some(ns)) => {
+                sqlx::query("SELECT * FROM registry_configs WHERE registry_id = ? AND namespace = ? ORDER BY namespace, group_name, data_id")
+                    .bind(id)
+                    .bind(ns)
+                    .fetch_all(&self.pool)
+                    .await
+            }
+            (Some(id), None) => {
+                sqlx::query("SELECT * FROM registry_configs WHERE registry_id = ? ORDER BY namespace, group_name, data_id")
+                    .bind(id)
+                    .fetch_all(&self.pool)
+                    .await
+            }
+            (None, Some(ns)) => {
+                sqlx::query("SELECT * FROM registry_configs WHERE namespace = ? ORDER BY registry_id, namespace, group_name, data_id")
+                    .bind(ns)
+                    .fetch_all(&self.pool)
+                    .await
+            }
+            (None, None) => {
+                sqlx::query("SELECT * FROM registry_configs ORDER BY registry_id, namespace, group_name, data_id")
+                    .fetch_all(&self.pool)
+                    .await
+            }
+        }
+        .map_err(storage_err)?;
+        rows.iter().map(row_to_registry_config).collect()
     }
 }
 

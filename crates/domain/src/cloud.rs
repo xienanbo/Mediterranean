@@ -99,3 +99,26 @@ impl CloudCostRecord {
         }
     }
 }
+
+/// Runtime monitor metrics for one cloud compute instance (read-only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CloudInstanceMetrics {
+    pub provider: String,
+    pub account_id: String,
+    pub instance_id: String,
+    #[serde(default)]
+    pub cpu_percent: Option<f64>,
+    #[serde(default)]
+    pub memory_percent: Option<f64>,
+    #[serde(default)]
+    pub connections: Option<u64>,
+    #[serde(default)]
+    pub disk_read_bps: Option<f64>,
+    #[serde(default)]
+    pub disk_write_bps: Option<f64>,
+    #[serde(default)]
+    pub net_rx_bps: Option<f64>,
+    #[serde(default)]
+    pub net_tx_bps: Option<f64>,
+    pub collected_at: DateTime<Utc>,
+}

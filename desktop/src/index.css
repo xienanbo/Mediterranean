@@ -13,6 +13,15 @@ body,
   overflow: hidden;
 }
 
+.caption-icon {
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 10px;
+  line-height: 1;
+  font-style: normal;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+}
+
 .terminal-host {
   width: 100%;
   height: 100%;
@@ -38,4 +47,16 @@ body,
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+@keyframes arch-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.arch-flow-line {
+  animation-name: arch-flow;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
 }

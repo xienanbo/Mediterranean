@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { btnCls, btnGhostCls, inputCls } from "./lib/ui";
 import { formatTerminalTranscript } from "./CodeBlock";
 
 export interface Host {
@@ -69,13 +70,6 @@ function formatUptime(seconds: number | null | undefined): string {
   if (hours > 0) return `${hours} 小时 ${mins} 分`;
   return `${mins} 分`;
 }
-
-const inputCls =
-  "w-full rounded bg-ink-800 border border-ink-600 px-2 py-1.5 text-xs outline-none focus:border-sky-500";
-const btnCls =
-  "rounded bg-sky-600 px-2.5 py-1 text-xs text-white hover:bg-sky-500 disabled:opacity-50";
-const btnGhostCls =
-  "rounded border border-ink-600 px-2.5 py-1 text-xs text-slate-300 hover:bg-ink-800";
 
 function ErrorBox({ message }: { message: string | null }) {
   if (!message) return null;

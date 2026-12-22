@@ -81,7 +81,13 @@ fn command_node(cmd: &Command, path: &mut Vec<String>) -> Value {
     }
     if matches!(
         full_path.as_str(),
-        "cloud sync" | "cloud cost" | "registry sync" | "alert test"
+        "cloud sync"
+            | "cloud cost"
+            | "cloud account test"
+            | "registry sync"
+            | "registry source test"
+            | "architecture runtime"
+            | "alert test"
     ) {
         node["calls_external_api"] = Value::Bool(true);
     }
@@ -115,15 +121,18 @@ fn risk_for(path: &str) -> &'static str {
     match path {
         "exec" | "module run" | "vault get" | "vault set" | "vault delete" => "high",
         "host add" | "host edit" | "host remove" | "host test" | "host import" | "known-hosts remove"
-        | "cloud account add" | "cloud account remove" | "cloud sync"
-        | "registry source add" | "registry source remove" | "registry sync"
+        | "cloud account add" | "cloud account edit" | "cloud account remove"
+        | "cloud account test" | "cloud sync"
+        | "registry source add" | "registry source edit" | "registry source remove"
+        | "registry source test" | "registry sync"
         | "alert channel add" | "alert channel remove" | "alert rule add"
         | "alert rule remove" | "alert test" => "medium",
         "host list" | "policy check" | "policy list" | "vault list" | "known-hosts list"
         | "module list" | "manifest" | "host" | "policy" | "vault" | "known-hosts" | "module"
         | "cloud" | "cloud account" | "cloud account list" | "cloud instances" | "cloud cost"
         | "registry" | "registry source" | "registry source list" | "registry services"
-        | "registry instances" | "architecture" | "architecture graph"
+        | "registry instances" | "registry configs" | "architecture" | "architecture graph"
+        | "architecture runtime"
         | "alert" | "alert channel" | "alert channel list" | "alert rule" | "alert rule list"
         | "alert history" => "low",
         _ => "medium",

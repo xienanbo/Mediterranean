@@ -17,9 +17,13 @@ mod vault;
 mod verifier;
 
 pub use alert::{AlertEvent, AlertTriggerResult, NewAlertRule, NewChannel};
-pub use cloud::{CloudInstanceWithLink, CloudSyncResult, NewCloudAccount};
+pub use cloud::{
+    CloudAccountUpdate, CloudInstanceWithLink, CloudSyncResult, NewCloudAccount,
+    TestCloudAccountInput,
+};
 pub use registry::{
-    NewRegistrySource, RegistrySyncResult, ServiceInstanceWithLink, ServiceSummary,
+    NewRegistrySource, RegistrySourceUpdate, RegistrySyncResult, ServiceInstanceWithLink,
+    ServiceSummary, TestRegistrySourceInput,
 };
 pub use error::AppError;
 pub use event_bus::EventBus;

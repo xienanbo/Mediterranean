@@ -33,8 +33,8 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 |---|---|---|---|
 | `crates/domain` | `domain` | `Host`、`AuthMethod`、`KnownHost`、`ModuleInfo/ModuleParam`、`PolicyRule/Effect/Decision/CheckInput`、`DomainEvent` | serde、uuid、chrono |
 | `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`PortError` | async-trait、tokio、thiserror |
-| `crates/application` | `application` | `App` 用例：`add_host/update_host/list_hosts/resolve_host/remove_host/test_connection/test_connection_draft/exec_command/open_shell/check_policy/policy_rules/vault_*/list_known_hosts/remove_known_host/import_ssh_config/list_modules/run_module/add_cloud_account/list_cloud_accounts/remove_cloud_account/sync_cloud/list_cloud_instances/get_cloud_cost/add_registry_source/list_registry_sources/remove_registry_source/sync_registry/list_registry_instances/list_registry_services/get_architecture_graph/add_notification_channel/list_notification_channels/remove_notification_channel/add_alert_rule/list_alert_rules/remove_alert_rule/trigger_alert/send_test_alert/test_notification_channel/list_alerts`；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器 | domain、ports、tokio、directories |
-| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository` + `KnownHostsStore` | sqlx(sqlite, runtime-tokio) |
+| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器 | domain、ports、tokio、directories |
+| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却） | sqlx(sqlite, runtime-tokio) |
 | `crates/adapter-vault` | `adapter_vault` | `FileVault`：`vault.bin` 加解密，主密钥由 `keyring` 托管 | chacha20poly1305、keyring、rand、base64 |
 | `crates/adapter-policy` | `adapter_policy` | `TomlPolicy`：内置规则 + `policy.toml` 自定义规则；命令视图归一化（去引号/转义、`$IFS`、分隔符拆分、包装器剥离、嵌套 shell 递归、路径 basename） | regex、toml |
 | `crates/adapter-ssh` | `adapter_ssh` | `SshClient`：russh 连接/认证/exec/PTY shell；`check_server_key` 回调 `HostKeyVerifier` | russh 0.66（ring 后端）、tokio |
@@ -42,7 +42,7 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 | `crates/adapter-cloud-aliyun` | `adapter_cloud_aliyun` | `AliyunCloud`：RPC HMAC-SHA1；ECS DescribeInstances/DescribeRegions + BSS QueryAccountBill | reqwest、serde_json、uuid |
 | `crates/adapter-cloud-huawei` | `adapter_cloud_huawei` | `HuaweiCloud`：SDK-HMAC-SHA256；IAM 取 project_id + ECS servers/detail + BSS res-fee-records | reqwest、serde_json、hex |
 | `crates/adapter-cloud-tencent` | `adapter_cloud_tencent` | `TencentCloud`：TC3-HMAC-SHA256；CVM DescribeInstances + Billing DescribeBillSummaryByProduct | reqwest、serde_json、hex |
-| `crates/adapter-registry-nacos` | `adapter_registry_nacos` | `NacosRegistry`：v1 OpenAPI 登录鉴权、catalog/services 分页、instance/list；解析 v1/v2 hosts | reqwest、serde_json |
+| `crates/adapter-registry-nacos` | `adapter_registry_nacos` | `NacosRegistry`：v1 OpenAPI 登录鉴权、catalog/services 分页、instance/list、config 分页；解析 v1/v2 hosts | reqwest、serde_json |
 | `crates/adapter-notify` | `adapter_notify` | `WebhookNotifier`（JSON + HMAC-SHA256 签名头）、`FeishuNotifier`（文本消息 + 可选 timestamp/sign 签名校验） | reqwest、serde_json、hex |
 | `crates/bootstrap` | `bootstrap` | 数据目录定位、目录初始化、装配 `App` | 上述全部 + directories |
 | `crates/cli` | 二进制 `mediterranean` | clap 命令解析、JSON 信封、退出码、TTY 提示、自描述 manifest 生成 | clap、serde_json |
@@ -120,18 +120,19 @@ Tauri: App::open_shell → SshClient::open_shell
   output 任务 → on_event.send(ShellEvent::Data/Closed)
 ```
 
-桌面端 IPC 命令清单：`list_hosts`、`add_host`、`update_host`、`remove_host`、`test_host`、`test_host_draft`、`policy_rules`、`exec_command`、`open_shell`、`write_session`、`resize_session`、`close_session`、`respond_prompt`、`import_ssh_config`、`list_known_hosts`、`remove_known_host`、`module_list`、`run_module`、`list_cloud_accounts`、`add_cloud_account`、`remove_cloud_account`、`sync_cloud`、`list_cloud_instances`、`get_cloud_cost`、`list_registry_sources`、`add_registry_source`、`remove_registry_source`、`sync_registry`、`list_registry_instances`、`list_registry_services`、`get_architecture_graph`、`list_notification_channels`、`add_notification_channel`、`remove_notification_channel`、`list_alert_rules`、`add_alert_rule`、`remove_alert_rule`、`send_test_alert`、`test_notification_channel`、`list_alerts`。
+桌面端 IPC 命令清单：`list_hosts`、`add_host`、`update_host`、`remove_host`、`test_host`、`test_host_draft`、`policy_rules`、`exec_command`、`open_shell`、`write_session`、`resize_session`、`close_session`、`respond_prompt`、`import_ssh_config`、`list_known_hosts`、`remove_known_host`、`module_list`、`run_module`、`list_cloud_accounts`、`add_cloud_account`、`update_cloud_account`、`remove_cloud_account`、`test_cloud_account`、`test_cloud_account_draft`、`sync_cloud`、`list_cloud_instances`、`list_cloud_resources`、`get_cloud_cost`、`list_registry_sources`、`add_registry_source`、`update_registry_source`、`remove_registry_source`、`test_registry_source`、`test_registry_source_draft`、`sync_registry`、`list_registry_instances`、`list_registry_services`、`list_registry_configs`、`get_architecture_graph`、`get_architecture_runtime`、`list_notification_channels`、`add_notification_channel`、`remove_notification_channel`、`list_alert_rules`、`add_alert_rule`、`remove_alert_rule`、`send_test_alert`、`test_notification_channel`、`list_alerts`。
 
-M1 桌面端：多会话标签（每个标签一个常驻 `TerminalPane`，切换仅显示/隐藏并在激活时 `fit+focus`）；快速执行条复用 `exec_command` 策略门与确认弹窗；已知主机面板；导入 `~/.ssh/config` 结果横幅。
+M1 桌面端：多会话标签（每个标签一个常驻 `TerminalPane`，切换仅显示/隐藏并在激活时 `fit+focus`）；快速执行条复用 `exec_command` 策略门与确认弹窗；已知主机/策略规则入口固定在会话标签栏右侧；导入 `~/.ssh/config` 结果进入消息中心。
 
 ### 3.5 Shell 程序模块（M2）
 
-- 元数据：`domain::ModuleInfo { name, description, risk, params: Vec<ModuleParam>, notes }`；`application::builtin_modules()` 返回内置 4 个模块（`system-overview` / `log-view` / `files` / `arthas`），同时嵌入 CLI `manifest` 输出；`mediterranean module list` 和桌面 `module_list`/`run_module` 共用同一份定义。
+- 元数据：`domain::ModuleInfo { name, description, risk, params: Vec<ModuleParam>, notes }`；`application::builtin_modules()` 返回内置 5 个模块（`system-overview` / `log-view` / `files` / `arthas` / `runtime-snapshot`），同时嵌入 CLI `manifest` 输出；`mediterranean module list` 和桌面 `module_list`/`run_module` 共用同一份定义。
 - 执行：`App::run_module(host_ref, name, params)` → 各模块构造远程命令 → 一律经 `App::exec_command`（策略门 + 人工确认 + 主机密钥校验）。参数统一做 POSIX shell 单引号转义（`sh_quote`），路径支持 `~` → `$HOME`（`sh_path_expr`）。
 - `system-overview`：单次 exec 执行只读脚本，按 `__SEC_*__` 分节输出 `/proc`、`df`、`ps`、`ss` 信息并由 Rust 解析为结构化 JSON。
 - `log-view`：`tail -n` 后用 Rust 做不区分大小写的关键字过滤。
 - `files`：`list` 用 `find -printf`（不递归、限 500 项）；`download` 先用 `stat -L -c` 校验普通文件与大小上限，再 `base64 -w 0` 回传并在本地解码写入（默认下载目录、重名加序号；上限默认 5 MiB / 硬上限 20 MiB）。
 - `arthas`：`status` 只读检测 `java -version`、`jps -l`、`ps` 中 comm=java 的进程、常见路径的 `arthas-boot.jar`；`command` 通过 `java -jar <arthas_boot_jar> -c '<cmd>' <pid>` 批量执行，输出去 ANSI 转义。策略新增内置规则 `confirm-arthas`（匹配 `java -jar ... arthas`）确保命令执行必须人工确认，且不会误伤 status 检测脚本。
+- `runtime-snapshot`：只读采样约 1 秒，读取 `/proc/stat`、`/proc/meminfo`、`/proc/net/sockstat`、`/proc/diskstats`、`/proc/net/dev`、`ss -Htinp state established`，经两次采样差分解析 CPU/内存/磁盘 IO/网络速率与每条 TCP 连接速率（含进程/pid），供架构运行时指标与 SSH 内部信息使用。
 
 ### 3.6 云平台对接（M3）
 
@@ -147,19 +148,21 @@ hex(sha256(CanonicalRequest))`，签名头 `host;x-sdk-date`，HMAC-SHA256(secre
 {ts}
 {date}/{service}/tc3_request
 hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
-- 存储表：`cloud_accounts(id PK, name UNIQUE, provider, access_key_id, regions_json, created_at, updated_at)`；`cloud_instances(account_id, instance_id PK 复合, provider, name, region, zone, instance_type, status, public_ip, private_ip, os_name, tags_json, fetched_at)`；`cloud_costs(account_id, period PK 复合, provider, currency, total, by_product_json, fetched_at)`。
-- 桌面「云平台」视图（`CloudView.tsx`）：顶栏「工作台 | 云平台」切换；左栏云账号（添加/选择），右侧实例表（关联主机高亮）、费用卡片、账期输入与同步/查询按钮。
+- 存储表：`cloud_accounts`、`cloud_instances`、`cloud_resources`（扩展资源：EVS/EIP/ELB/监听器/证书/HSS/RDS/DCS/RocketMQ/SMN/OBS/KMS/VPC/子网/安全组等，`resource_type/resource_id/data_json`）、`cloud_costs`。
+- 桌面「云平台」视图（`CloudView.tsx` + `cloud/`）：已合并原主机资产页；左栏云账号（含「全部云账号」与弹窗编辑/测试），主区按资产类型标签切换 ECS 与各扩展资源表；ECS 行点击显示挂载 EVS/EIP/HSS 详情，资源行点击显示完整字段；保留费用卡片、账期查询与同步按钮，所有操作反馈进入全局消息中心。
 
 ### 3.7 注册中心与架构视图（M4）
 
-- 端口：`ports::RegistryProvider`（`provider()`、`list_instances(&RegistrySource, password: Option<&str>)`）与 `ports::RegistryStore`（源与实例持久化）。
-- 应用层（`application/src/registry.rs`）：`add_registry_source`（provider 限 nacos、名称唯一、URL 规范化：必须 http(s)，去尾 `/` 与尾部 `/nacos`；namespace 空 = public；group 默认 `DEFAULT_GROUP`；username 与 password 必须成对，password 存 vault `registry:<id>:password`）；`remove_registry_source`（事务删除源+实例+密文）；`sync_registry(source?)`（调用 provider 拉取全部服务实例，回填 registry_id 后替换；统计服务数/实例数/健康数）；`list_registry_instances`（动态按 IP==host.address 关联主机）；`list_registry_services`（按 registry/namespace/group/service 聚合健康与总数）。
-- Nacos adapter：v1 API — 可选登录 `POST {base}/nacos/v1/auth/login`（form username/password → accessToken，后续请求带 `accessToken` query）；`GET {base}/nacos/v1/ns/catalog/services`（hasIpCount=false&withInstances=false&pageNo&pageSize=200，可按 namespaceId/groupName 过滤，分页上限 50 页）；对每个服务 `GET {base}/nacos/v1/ns/instance/list`（serviceName/groupName/healthyOnly=false/namespaceId）解析 `hosts`（兼容 v2 `data.hosts`）。
-- 架构图（`application/src/architecture.rs`）：`get_architecture_graph()` 读取云账号、云实例、主机、注册中心源、服务实例，调用纯函数 `build_topology_graph(...)` 生成 `domain::TopologyGraph { nodes, edges, generated_at }`：
-  - 节点 kind：`cloud_account`、`cloud_instance`、`host`、`registry`、`service`、`service_instance`（meta 为键值字符串表，不含任何密钥）。
-  - 边 kind：`belongs_to`（云实例→云账号）、`hosted_on`（云实例→主机，label=public_ip/private_ip/name）、`registered_in`（服务→注册中心）、`instance_of`（服务实例→服务）、`runs_on`（服务实例→主机，label=ip）。
-- 存储表：`registry_sources(id PK, name UNIQUE, provider, server_url, namespace, group_name, username, created_at, updated_at)`；`registry_service_instances(registry_id, namespace, group_name, service, ip, port PK 复合, healthy, enabled, weight, cluster, metadata_json, fetched_at)`。
-- 桌面：`RegistryView.tsx`（源管理、服务表、实例表+关联主机）与 `ArchitectureView.tsx`（按 云账号/注册中心 → 云实例/服务 → 服务实例 → 主机 分列布局的 SVG 拓扑，节点点击详情与关联跳转、按种类筛选）。
+- 端口：`ports::RegistryProvider`（`provider()`、`list_instances`、`list_configs` 等）与 `ports::RegistryStore`（源、服务实例、配置持久化）。
+- 应用层（`application/src/registry.rs`）：`add_registry_source`（provider 限 nacos、名称唯一、URL 规范化：必须 http(s)，去尾 `/` 与尾部 `/nacos`；username 与 password 必须成对，password 存 vault `registry:<id>:password`）；`remove_registry_source`（事务删除源+实例+配置+密文）；`sync_registry`（自动遍历全部命名空间、分组、服务实例与配置，回填 registry_id 后替换并统计）；`list_registry_instances`（按 IP==host.address 动态关联主机）；`list_registry_services`（按 registry/namespace/group/service 聚合健康与总数）。
+- Nacos adapter：v1 API — 可选登录 `POST {base}/nacos/v1/auth/login`（form username/password → accessToken，后续请求带 `accessToken` query）；`GET {base}/nacos/v1/ns/catalog/services`（分页）；对每个服务 `GET {base}/nacos/v1/ns/instance/list`（解析 v1/v2 hosts）；配置分页拉取 `configs` 内容（供架构图配置引用推导与配置管理页）。
+- 架构图应用层（`application/src/architecture/`）：
+  - `mod.rs`：`get_architecture_graph()` 读取云账号、云实例、扩展资源、主机、注册中心源、服务实例、配置，调用 `graph::build_topology_graph(...)` + `config_edges::attach_config_reference_edges(...)`，并写入注册中心配置数量等元数据；`get_architecture_runtime()` 在 `runtime.rs` 中实现；单元测试位于 `mod.rs` 的 `tests`。
+  - `graph.rs`：纯拓扑构图（云资源节点、扩展资源关系 `attached_to/encrypted_by/uses_bandwidth/in_vpc/in_subnet/uses_security_group/protects/has_listener/uses_cert/node_of`、主机 `hosted_on`、注册中心 `registered_in/instance_of/runs_on` 等；云账号只作为节点 meta 筛选属性，不生成 `cloud_account` 节点）。
+  - `config_edges.rs`：从 Nacos 配置内容提取主机/端点并按 Data ID 服务前缀关联服务，解析域名（异步 DNS，限 80 个、单次 800ms 超时）后匹配 RDS/DCS/RocketMQ/ELB 等端点，生成 `uses_middleware` 引用边。
+  - `runtime.rs`：`get_architecture_runtime()` —— 云监控指标（当前华为云 Cloud Eye）+ 对具备凭据的主机调用 `runtime-snapshot` 模块采样；汇总指标与 TCP 连接流量为 `service_call` / `tool_traffic`，供架构图动画连线与 SSH 内部信息展示。
+- 存储表：`registry_sources`、`registry_service_instances`、`registry_configs`（具体列见 `adapter-store`）；架构图/运行时结果不落库，实时计算。
+- 桌面：`RegistryView.tsx`（连接管理弹窗 + 左右分栏服务/实例 + 配置管理）与 `ArchitectureView.tsx` + `architecture/` 模块（见 3.9）。
 
 ### 3.8 预警推送（M5）
 
@@ -173,6 +176,34 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 - 适配器：Webhook 发送 JSON 原始串（签名必须对原始 body 计算）并可带 `X-Mediterranean-Signature: sha256=<hex>` 与 `X-Mediterranean-Event`；飞书发送文本消息，有 secret 时 `sign = base64(hmac_sha256(key="{ts}\n{secret}", msg=""))` 并附带 `timestamp` 字符串；响应 `code`/`StatusCode` 非 0 视为失败。
 - 存储表：`notification_channels(id PK, name UNIQUE, kind, url, has_secret, created_at, updated_at)`；`alert_rules(id PK, name UNIQUE, event_types_json, channel_ids_json, cooldown_seconds, enabled, created_at, updated_at)`；`alerts(id PK, rule_id, rule_name, event_type, severity, title, message, dedup_key, deliveries_json, created_at)`；`alert_cooldowns(rule_id, dedup_key, last_sent_at, PK 复合)`。
 - 桌面「预警」视图（`AlertsView.tsx`）：渠道管理/单渠道测试、规则管理（事件/渠道复选、冷却、启用）、历史列表（级别徽标、投递状态徽标）与测试发送。
+
+### 3.9 桌面端前端模块结构与消息中心
+
+前端（`desktop/src/`）按「页面容器 / 领域模块 / 共享基础库」分层，避免单文件功能堆砌：
+
+| 模块 | 职责 |
+|---|---|
+| `App.tsx` | 应用外壳与工作台编排（导航、多会话终端、工作台侧栏、全局消息中心 Provider/Rail、确认弹窗） |
+| `Sidebar.tsx` | 所有左侧实例栏共享原语：可拖动记忆宽度、`SidebarPanel`、`ContextMenu`、无遮罩可拖动 `Modal` |
+| `MessageCenter.tsx`（门面） + `message-center/` | 独立消息中心模块：`types.ts`（消息契约）、`constants.ts`（等级样式/自动消失策略）、`icons.tsx`、`context.tsx`（Provider/Context/气泡栈/会话静默/动作执行）、`MessageCenterUI.tsx`（消息中心面板/消息卡/左侧窄栏入口） |
+| `ArchitectureView.tsx` + `architecture/` | 架构页容器与领域模块：`types.ts` 拓扑/运行时/注册配置类型；`constants.ts` 类型/连线/属性字典；`icons.tsx` 象形图标与品牌色；`ui.tsx` 状态点/徽标/迷你仪表/流量数字；`layout.ts` 纵向单页布局与容器/嵌入计算；`edgeRouting.ts` 正交通道连线路由；`NodeCard.tsx` 各类节点卡片（memo）；`DetailPanel.tsx` 悬浮节点详情（含 SSH 内部信息）；`Minimap.tsx` 可折叠半透明概览（独立滚动监听）；`ViewOverlays.tsx` 右上角图例/筛选与左下角缩放/全屏悬浮控件 |
+| `CloudView.tsx` + `cloud/` | 云平台/主机资产合并页；`cloud/model.ts` 数据类型/格式化/字段提取，`cloud/CloudAccountForm.tsx` 账号弹窗表单 |
+| `RegistryView.tsx` + `registry/` | 注册配置中心页；`registry/model.ts` 类型/key 计算，`registry/RegistrySourceForm.tsx` 连接弹窗表单 |
+| `workspace/` | 工作台主机表单 `HostForms.tsx`（单台/批量）、`TerminalPane.tsx`（xterm 会话）、`types.ts`（Host 模型） |
+| `shell/` | `WindowControls.tsx` 无边框窗口最小化/最大化/关闭控制 |
+| `lib/` | `format.ts` 共享格式化（时间/速率/容量/脱敏/解析），`ui.ts` 共享表单与按钮样式常量 |
+| `AlertsView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、工作台工具箱、代码块与终端输出高亮 |
+
+**消息中心契约（所有页面统一遵守）**：
+- 发送：页面使用 `useMessageNotifier()` 获取稳定 `notify(input: NotifyInput)`；避免订阅消息列表导致页面重渲染。
+- `NotifyInput` 字段：`level`（`info | success | warning | error`）、`title`、`summary`（气泡概要，缺省截取自 content）、`content`（完整正文）、`page` + `pageId`（来源页面，可跳转；`pageId` 对应 `workspace/cloud/registry/architecture/alerts`）、`key`（去重与静默键：同 key 原地更新并重新未读）、`actions?: MessageAction[]`（存在即交互消息，纯提示不传）、`muteable`、`autoDismissMs`、`toast`。
+- 消费 UI：全局 Provider 渲染右上角气泡栈（纯提示按等级自动消失，错误常驻）；左侧窄栏图形入口带未读角标；消息中心面板支持全部/未读/交互筛选、已读未读切换、全部已读/清除已读、按页面跳转、操作执行、删除。
+- 「本次使用不再提示」：按 `key` 写入 `sessionStorage`，本次运行静默后续同 key 消息并标记已有消息已读；重开应用恢复。
+- 现状：工作台、云平台、注册配置中心、架构、预警均通过该模块输出成功/警告/错误/交互消息；架构运行时采集提示/失败已从页面内联移除，进入消息中心并支持「重新采集」交互动作。
+
+**架构视图性能与交互要点**：
+- 单页纵向流向 + 自动适宽缩放；节点卡片 `React.memo`，选中切换只重渲染受影响卡片；概览图滚动状态内聚在 `Minimap` 内并用 rAF 节流，避免滚动触发整页重渲染。
+- 节点详情为悬浮面板，不改变画布布局宽度；缩放/全屏与图例/筛选为半透明悬浮控件，悬停/操作恢复不透明；`Ctrl+滚轮`放大以鼠标焦点为中心、缩小保持居中。
 
 ## 4. 数据与安全
 
@@ -214,17 +245,20 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 
 ## 6. 扩展点（后续里程碑）
 
-- **RegistryProvider（M4）**：先做 Nacos Open API（命名空间/分组/服务/实例），按 IP:port 关联主机与内部服务；trait 预留 Consul/Eureka/K8s。
-- **ShellModule（M2）**：模块清单自描述 + 经策略门执行；首版规划：日志查看、SFTP 文件浏览/下载、系统概览、Arthas 助手（终端本身已具备）。
-- **Notifier（M5）**：通用 webhook + 飞书机器人（签名校验），订阅 `EventBus` 事件，去重/冷却。
-- **TrafficSource（待定）**：架构视图流量边数据源（候选：主机 `ss`/`netstat` 采样、VPC Flow Log、仅服务注册关系）。
+- **RegistryProvider**：已实现 Nacos v1 OpenAPI（自动遍历命名空间/分组、服务/实例/配置 + 主机/服务关联）；trait 预留 Consul/Eureka/K8s。
+- **ShellModule**：模块清单自描述 + 经策略门执行；当前为 application 内置（system-overview/log-view/files/arthas/runtime-snapshot），后续可抽外部插件。
+- **Notifier**：通用 webhook + 飞书机器人（签名校验），规则匹配与冷却去重；后续可增加静默时段/重试/升级。
+- **TrafficSource**：当前架构流量来源为 SSH 主机 `runtime-snapshot` 的 established TCP 套接字采样（`ss -Htinp` + `/proc` 计数差分），后续可接 VPC Flow Log 或云厂商监控。
 
-## 7. 状态与已知限制（M0–M5 路线图完成，v0.7.0）
+## 7. 状态与已知限制（M0–M5 路线图完成，v0.7.0 持续增强）
 
-- 主机编辑与测试连接（v0.7.0）：`App::update_host(HostUpdate)` 支持部分更新；凭据语义为 `password=Some` 切密码认证、`identity_file=Some` 切私钥认证、均 `None` 保持原凭据（可单独设置/更新私钥口令）；切换认证类型后 best-effort 删除旧 vault 密文。`App::test_connection_draft(TestHostInput)` 用于表单未保存参数测试：传 `password`/`identity_file` 直接测，传 `existing_id` 且未传新凭据时复用已存凭据；测试同样走主机密钥校验（未知指纹会触发确认），但不写入/改动主机记录、不触发预警。CLI 新增 `host edit`，`host test` 扩展 `--address/--port/--username/--password/--identity-file/--passphrase` 支持未保存参数测试（`saved:false`）。
-- 打包：NSIS 安装包 + CLI sidecar（`test/prepare_sidecar.py` + `cd desktop && pnpm tauri build` → `target/release/bundle/nsis/Mediterranean_0.7.0_x64-setup.exe`）。
+- 主机编辑与测试连接（v0.7.0）：`App::update_host(HostUpdate)` 支持部分更新；凭据语义为 `password=Some` 切密码认证、`identity_file=Some` 切私钥认证、均 `None` 保持原凭据（可单独设置/更新私钥口令）；切换认证类型后 best-effort 删除旧 vault 密文。`App::test_connection_draft(TestHostInput)` 用于表单未保存参数测试：传 `password`/`identity_file` 直接测，传 `existing_id` 且未传新凭据时复用已存凭据；测试同样走主机密钥校验（未知指纹会触发确认），但不写入/改动主机记录、不触发预警。CLI 新增 `host edit`，`host test` 扩展未保存参数测试（`saved:false`）。
+- 桌面端增强：统一左侧实例栏 + 无遮罩可拖动弹窗；云平台与主机资产合并（扩展资源标签、ECS 挂载详情、全部云账号范围）；工作台主机拖拽多选与批量编辑（名称/IP 除外，一致预填、不一致留空并统一更新）；注册配置中心左右分栏服务筛选；消息中心独立模块（纯提示/交互、已读未读、时间/页面/等级、气泡概要、本次使用不再提示）；架构视图为纵向单页布局（区域容器、SSH 状态标签与 SSH 内部信息、悬浮详情/筛选/缩放/概览、非卡片元素不展示 KMS/密钥对/运维主机）。
+- 打包：NSIS 安装包 + CLI sidecar（`test/prepare_sidecar.py` + `cd desktop && pnpm tauri build` → `target/release/bundle/nsis/Mediterranean_0.7.0_x64-setup.exe`；无安装包发布可用 `pnpm tauri build --no-bundle` 生成独立 exe）。
 - 预警：Webhook 与飞书投递经本地 HTTP 捕获服务器端到端验证（签名头/签名公式/冷却抑制/自动触发/历史保留）；未连接真实飞书开放平台（请求格式按官方自定义机器人签名算法实现，接入真实机器人地址即可；如遇响应字段差异需微调）。规则仅支持新增/删除（不可编辑）；无静默时段/重试/升级。
-- 云平台：仅计算实例 + 账号级费用汇总；真实云 API 未用真实账号端到端验证（接入时复核华为 project_id 与华为/腾讯费用字段）。
-- 注册中心：仅 Nacos v1 OpenAPI；每个源固定一个 namespace+group；真实 Nacos 鉴权/版本行为未实测。Consul/Eureka/K8s 未接入。
-- 架构视图：仅关系边，不含「流量」边（数据源待确认）；布局为分层静态 SVG（无拖拽/缩放）。
+- 云平台：已支持多类扩展资源同步（EVS/EIP/ELB/监听器/证书/HSS/RDS/DCS/RocketMQ/SMN/OBS/KMS/VPC/子网/安全组）与主机资产合并视图；真实云 API 仍建议用实际账号复核费用字段/华为 project_id；仅支持 AK/SK 长期凭据。
+- 注册中心：仅 Nacos v1 OpenAPI（自动遍历命名空间、分组与服务/配置）；真实 Nacos 鉴权/版本行为未实测；Consul/Eureka/K8s 未接入。
+- 架构视图：单页纵向流向（非无限画布）；KMS 密钥、SSH 密钥对与运维主机卡片不单独展示（SSH 状态/内部信息通过 ECS 卡片标签进入）；云监控指标当前仅华为云 Cloud Eye 接入，其余依赖主机 SSH 快照；流量采样受 SSH 可达性与策略限制。
+- 消息中心：消息列表仅保存在当前运行内存，静默 key 存于 sessionStorage（仅本次运行有效）；消息历史不持久化。
 - Shell 模块为 application 内置（尚未抽出 `ShellModule` 插件 trait / 外部 crate）；文件传输走 SSH exec + `find/stat/base64`；日志查看为快照 tail；Arthas 助手依赖主机已有 `arthas-boot.jar`；不支持 ssh-agent。
+- 策略引擎为静态 shell 归一层：能拆解引号/转义/变量空替换/花括号展开/命令替换拼接/包装器/嵌套 shell 等常见混淆；但无法静态还原脚本文件内容、运行时变量拼接（`a=rm; $a -rf /` 由 `confirm-dynamic-command` 人工确认）、任意命令替换输出（`confirm-command-substitution` 人工确认）、解释器内联代码/动态 shell/管道进 shell 或解释器（人工确认）、`sed e`/`tar` 外部命令钩子（人工确认）。

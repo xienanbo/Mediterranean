@@ -1,5 +1,7 @@
 use async_trait::async_trait;
-use domain::{CloudAccount, CloudCostSummary, CloudInstance, CloudResource};
+use domain::{
+    CloudAccount, CloudCostSummary, CloudInstance, CloudInstanceMetrics, CloudResource,
+};
 
 use crate::PortError;
 
@@ -29,6 +31,26 @@ pub trait CloudProvider: Send + Sync {
         _regions: &[String],
     ) -> Result<Vec<CloudResource>, PortError> {
         Ok(Vec::new())
+    }
+    /// Fetch current runtime metrics for compute instances (CPU, memory,
+    /// connection count, disk I/O, network rates). Read-only monitoring API.
+    async fn get_instance_metrics(
+        &self,
+        _creds: &CloudCredentials,
+        _regions: &[String],
+        _instances: &[CloudInstance],
+    ) -> Result<Vec<CloudInstanceMetrics>, PortError> {
+        Ok(Vec::new())
+    }
+    /// Verify connectivity and credentials with a lightweight request.
+    /// Providers should override this with their cheapest authenticated call.
+    async fn test_connection(
+        &self,
+        creds: &CloudCredentials,
+        regions: &[String],
+    ) -> Result<String, PortError> {
+        let instances = self.list_instances(creds, regions).await?;
+        Ok(format!("连接成功：发现 {} 台实例", instances.len()))
     }
     /// Query account spend for a billing period (`YYYY-MM`).
     async fn get_costs(

@@ -1,34 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import "@xterm/xterm/css/xterm.css";
 import Toolbox from "./Toolbox";
 import CodeBlock, { formatTerminalTranscript } from "./CodeBlock";
 import CloudView from "./CloudView";
-import AssetView from "./AssetView";
 import RegistryView from "./RegistryView";
 import ArchitectureView from "./ArchitectureView";
 import AlertsView from "./AlertsView";
-
-interface HostAuth {
-  type: "password" | "private_key";
-  secret_ref?: string;
-  path?: string;
-  passphrase_ref?: string | null;
-}
-
-interface Host {
-  id: string;
-  name: string;
-  address: string;
-  port: number;
-  username: string;
-  auth?: HostAuth;
-  tags: string[];
-}
+import {
+  MessageCenterProvider,
+  MessageCenterRail,
+  useMessageNotifier,
+} from "./MessageCenter";
+import {
+  ContextMenu,
+  Modal,
+  SidebarPanel,
+  contextMenuPosition,
+  useResizableSidebar,
+} from "./Sidebar";
+import { WindowControls } from "./shell/WindowControls";
+import { HostForm, HostBatchForm } from "./workspace/HostForms";
+import { TerminalPane } from "./workspace/TerminalPane";
+import type { Host } from "./workspace/types";
 
 interface PolicyRule {
   id: string;
@@ -67,10 +61,9 @@ interface HostContextMenu {
   host: Host;
   x: number;
   y: number;
+  multi: boolean;
 }
 
-const LEFT_MIN = 200;
-const LEFT_MAX = 480;
 const RIGHT_MIN = 300;
 const RIGHT_MAX = 760;
 const MAIN_MIN = 320;
@@ -108,466 +101,61 @@ interface PromptEvent {
   reason?: string;
 }
 
-type ShellEvent =
-  | { type: "data"; data: string }
-  | { type: "closed"; reason: string };
 
-function parseTags(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((t) => t.trim())
-    .filter(Boolean);
-}
 
-function HostForm({
-  mode,
-  host,
-  onSaved,
-  onCancel,
-}: {
-  mode: "add" | "edit";
-  host?: Host;
-  onSaved: (host: Host) => void | Promise<void>;
-  onCancel: () => void;
-}) {
-  const isEdit = mode === "edit";
-  const currentAuthType = host?.auth?.type;
-  const [name, setName] = useState(host?.name ?? "");
-  const [address, setAddress] = useState(host?.address ?? "");
-  const [port, setPort] = useState(String(host?.port ?? 22));
-  const [username, setUsername] = useState(host?.username ?? "root");
-  const [password, setPassword] = useState("");
-  const [identityFile, setIdentityFile] = useState(
-    host?.auth?.type === "private_key" ? host.auth.path ?? "" : "",
-  );
-  const [passphrase, setPassphrase] = useState("");
-  const [tags, setTags] = useState(host?.tags.join(", ") ?? "");
-  const [error, setError] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [busy, setBusy] = useState(false);
 
-  function credentialPayload():
-    | { password: string | null; identityFile: string | null; passphrase: string | null }
-    | string {
-    const pwd = password.trim();
-    const key = identityFile.trim();
-    if (isEdit) {
-      // Entering a password switches the host to password auth; leaving both
-      // credential fields untouched keeps the stored credential.
-      if (pwd) {
-        return { password: pwd, identityFile: null, passphrase: null };
-      }
-      return {
-        password: null,
-        identityFile: key ? key : null,
-        passphrase: passphrase ? passphrase : null,
-      };
-    }
-    if (pwd && key) return "密码与私钥路径二选一";
-    if (!pwd && !key) return "请填写密码或私钥路径";
-    return {
-      password: pwd || null,
-      identityFile: key || null,
-      passphrase: key && passphrase ? passphrase : null,
-    };
-  }
 
-  async function testConnection() {
-    setTestError(null);
-    setTestResult(null);
-    const cred = credentialPayload();
-    if (typeof cred === "string") {
-      setTestError(cred);
-      return;
-    }
-    setTesting(true);
-    try {
-      const fingerprint = await invoke<string>("test_host_draft", {
-        existingId: isEdit && host ? host.id : null,
-        address,
-        port: Number(port),
-        username,
-        password: cred.password,
-        identityFile: cred.identityFile,
-        passphrase: cred.passphrase,
-      });
-      setTestResult(fingerprint);
-    } catch (err) {
-      setTestError(String(err));
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    const cred = credentialPayload();
-    if (typeof cred === "string") {
-      setError(cred);
-      return;
-    }
-    setBusy(true);
-    try {
-      let saved: Host;
-      if (isEdit && host) {
-        saved = await invoke<Host>("update_host", {
-          hostRef: host.id,
-          name,
-          address,
-          port: Number(port),
-          username,
-          password: cred.password,
-          identityFile: cred.identityFile,
-          passphrase: cred.passphrase,
-          tags: parseTags(tags),
-        });
-      } else {
-        saved = await invoke<Host>("add_host", {
-          name,
-          address,
-          port: Number(port),
-          username,
-          password: cred.password,
-          identityFile: cred.identityFile,
-          passphrase: cred.passphrase,
-          tags: parseTags(tags),
-        });
-      }
-      await onSaved(saved);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const input =
-    "w-full rounded bg-ink-800 border border-ink-600 px-2 py-1.5 text-sm outline-none focus:border-sky-500";
-  const passwordPlaceholder = isEdit
-    ? currentAuthType === "password"
-      ? "当前为密码认证；留空保持不变，输入则更换密码"
-      : "输入密码可切换为密码认证（留空保持私钥认证）"
-    : "密码（加密存储）";
-  const keyPlaceholder = isEdit
-    ? "私钥路径"
-    : "或私钥路径（二选一）";
-
-  return (
-    <form
-      onSubmit={submit}
-      className="space-y-2 rounded border border-ink-700 bg-ink-900 p-3 text-sm"
-    >
-      <div className="font-medium text-sky-400">
-        {isEdit ? `编辑主机：${host?.name ?? ""}` : "添加主机"}
-      </div>
-      <input
-        className={input}
-        placeholder="名称（唯一）"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        required
-      />
-      <div className="flex gap-2">
-        <input
-          className={input}
-          placeholder="地址 IP / 域名"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          required
-        />
-        <input
-          className={`${input} w-20`}
-          placeholder="端口"
-          value={port}
-          onChange={(e) => setPort(e.target.value)}
-          required
-        />
-      </div>
-      <input
-        className={input}
-        placeholder="用户名"
-        value={username}
-        onChange={(e) => setUsername(e.target.value)}
-        required
-      />
-      {isEdit && currentAuthType && (
-        <div className="text-[11px] text-slate-500">
-          当前认证：{currentAuthType === "password" ? "密码" : "私钥"}
-        </div>
-      )}
-      <input
-        className={input}
-        type="password"
-        placeholder={passwordPlaceholder}
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-      />
-      <input
-        className={input}
-        placeholder={keyPlaceholder}
-        value={identityFile}
-        onChange={(e) => setIdentityFile(e.target.value)}
-      />
-      <input
-        className={input}
-        type="password"
-        placeholder="私钥口令（可选；编辑时留空保持不变）"
-        value={passphrase}
-        onChange={(e) => setPassphrase(e.target.value)}
-      />
-      <input
-        className={input}
-        placeholder="标签，逗号分隔（如 prod,web）"
-        value={tags}
-        onChange={(e) => setTags(e.target.value)}
-      />
-      {testError && (
-        <div className="rounded border border-rose-800 bg-rose-950/40 px-2 py-1 text-xs text-rose-300 break-all whitespace-pre-wrap">
-          连接失败：{testError}
-        </div>
-      )}
-      {testResult && (
-        <div className="rounded border border-emerald-800 bg-emerald-950/40 px-2 py-1 text-xs text-emerald-300 break-all">
-          连接成功 · 主机指纹：{testResult}
-        </div>
-      )}
-      {error && <div className="text-xs text-rose-400 break-all">{error}</div>}
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <button
-          type="button"
-          onClick={testConnection}
-          disabled={testing || busy}
-          className="rounded border border-sky-600 px-3 py-1 text-sky-300 hover:bg-ink-800 disabled:opacity-50"
-        >
-          {testing ? "测试中…" : "测试连接"}
-        </button>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded border border-ink-600 px-3 py-1 text-slate-300 hover:bg-ink-800"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={busy || testing}
-            className="rounded bg-sky-600 px-3 py-1 text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            {busy ? "保存中…" : "保存"}
-          </button>
-        </div>
-      </div>
-    </form>
-  );
-}
-
-/** One persistent SSH terminal session. Stays alive while its tab is open. */
-function TerminalPane({
-  host,
-  active,
-  onSessionId,
-  registerWriter,
-}: {
-  host: Host;
-  active: boolean;
-  onSessionId?: (sessionId: string | null) => void;
-  registerWriter?: (writer: ((data: string) => void) | null) => void;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const sessionRef = useRef<string | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const onSessionIdRef = useRef(onSessionId);
-  onSessionIdRef.current = onSessionId;
-  const registerWriterRef = useRef(registerWriter);
-  registerWriterRef.current = registerWriter;
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-
-    let disposed = false;
-    const term = new Terminal({
-      cursorBlink: true,
-      fontSize: 13,
-      fontFamily: 'Consolas, "Cascadia Mono", "Cascadia Code", monospace',
-      theme: {
-        background: "#0b0f14",
-        foreground: "#d7e0ea",
-        cursor: "#38bdf8",
-        selectionBackground: "#1f3a52",
-      },
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
-    term.open(el);
-    fit.fit();
-    fitRef.current = fit;
-    termRef.current = term;
-    registerWriterRef.current?.((data: string) => {
-      try {
-        term.write(data);
-      } catch {
-        /* terminal disposed */
-      }
-    });
-
-    const channel = new Channel<ShellEvent>();
-    const pendingInput: string[] = [];
-    let sessionId: string | null = null;
-
-    channel.onmessage = (msg) => {
-      if (msg.type === "data") {
-        term.write(msg.data);
-      } else {
-        term.writeln(`\r\n\x1b[31m[连接已关闭] ${msg.reason}\x1b[0m`);
-      }
-    };
-
-    term.onData((data) => {
-      if (sessionId) {
-        invoke("write_session", { sessionId, data }).catch(() => {});
-      } else {
-        pendingInput.push(data);
-      }
-    });
-
-    term.onResize(({ cols, rows }) => {
-      if (sessionId) {
-        invoke("resize_session", { sessionId, cols, rows }).catch(() => {});
-      }
-    });
-
-    let resizeRaf = 0;
-    const scheduleFit = () => {
-      if (!activeRef.current) return;
-      cancelAnimationFrame(resizeRaf);
-      resizeRaf = requestAnimationFrame(() => {
-        try {
-          fit.fit();
-        } catch {
-          /* container not laid out */
-        }
-      });
-    };
-    const resizeObserver = new ResizeObserver(scheduleFit);
-    resizeObserver.observe(el);
-    window.addEventListener("resize", scheduleFit);
-
-    term.writeln(
-      `\x1b[36m正在连接 ${host.username}@${host.address}:${host.port} …\x1b[0m`,
-    );
-
-    invoke<string>("open_shell", {
-      hostId: host.id,
-      cols: term.cols,
-      rows: term.rows,
-      onEvent: channel,
-    })
-      .then((id) => {
-        if (disposed) {
-          invoke("close_session", { sessionId: id }).catch(() => {});
-          return;
-        }
-        sessionId = id;
-        sessionRef.current = id;
-        onSessionIdRef.current?.(id);
-        for (const d of pendingInput.splice(0)) {
-          invoke("write_session", { sessionId: id, data: d }).catch(() => {});
-        }
-      })
-      .catch((err) => {
-        term.writeln(`\r\n\x1b[31m连接失败：${String(err)}\x1b[0m`);
-      });
-
-    return () => {
-      disposed = true;
-      onSessionIdRef.current?.(null);
-      registerWriterRef.current?.(null);
-      cancelAnimationFrame(resizeRaf);
-      resizeObserver.disconnect();
-      window.removeEventListener("resize", scheduleFit);
-      const id = sessionRef.current;
-      if (id) {
-        invoke("close_session", { sessionId: id }).catch(() => {});
-        sessionRef.current = null;
-      }
-      fitRef.current = null;
-      termRef.current = null;
-      term.dispose();
-    };
-    // host identity is fixed for the lifetime of a tab
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host.id]);
-
-  useEffect(() => {
-    if (!active) return;
-    const raf = requestAnimationFrame(() => {
-      const fit = fitRef.current;
-      const term = termRef.current;
-      if (!fit || !term) return;
-      try {
-        fit.fit();
-        const id = sessionRef.current;
-        if (id) {
-          invoke("resize_session", {
-            sessionId: id,
-            cols: term.cols,
-            rows: term.rows,
-          }).catch(() => {});
-        }
-        term.focus();
-      } catch {
-        /* ignore */
-      }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [active]);
-
-  return <div ref={containerRef} className="terminal-host" />;
-}
-
-function App() {
+function AppContent() {
   const [hosts, setHosts] = useState<Host[]>([]);
   const [tabs, setTabs] = useState<SessionTab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
+  const [selectedHostIds, setSelectedHostIds] = useState<string[]>([]);
+  const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [contextMenu, setContextMenu] = useState<HostContextMenu | null>(null);
   const [view, setView] = useState<
-    "workspace" | "cloud" | "assets" | "registry" | "architecture" | "alerts"
+    "workspace" | "cloud" | "registry" | "architecture" | "alerts"
   >("workspace");
   const [prompt, setPrompt] = useState<PromptEvent | null>(null);
   const [rules, setRules] = useState<PolicyRule[] | null>(null);
   const [knownHosts, setKnownHosts] = useState<KnownHost[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const notify = useMessageNotifier();
+  const reportError = (title: string, err: unknown) => {
+    const text = String(err);
+    notify({
+      level: "error",
+      title,
+      summary: text.slice(0, 90),
+      content: text,
+      page: "工作台",
+      pageId: "workspace",
+    });
+  };
 
   const [showExec, setShowExec] = useState(false);
   const [showToolbox, setShowToolbox] = useState(false);
   const [sessionIds, setSessionIds] = useState<Record<string, string | null>>({});
   const [execCmd, setExecCmd] = useState("");
   const [execBusy, setExecBusy] = useState(false);
-  const [leftWidth, setLeftWidth] = useState(() =>
-    readStoredWidth(LEFT_WIDTH_KEY, 288, LEFT_MIN, LEFT_MAX),
-  );
   const [rightWidth, setRightWidth] = useState(() =>
     readStoredWidth(RIGHT_WIDTH_KEY, 480, RIGHT_MIN, RIGHT_MAX),
   );
   const terminalWriters = useRef<Record<string, (data: string) => void>>({});
   const hostClickTimer = useRef<number | null>(null);
+  const suppressHostClickRef = useRef(false);
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   const activeHost = activeTab?.host ?? null;
+  const selectedHosts = hosts.filter((host) => selectedHostIds.includes(host.id));
   const activeSessionId = activeId ? sessionIds[activeId] ?? null : null;
   const hasRightPanel = (showToolbox && !!activeHost) || rules !== null || knownHosts !== null;
+  const leftSidebar = useResizableSidebar(
+    LEFT_WIDTH_KEY,
+    288,
+    hasRightPanel ? rightWidth : 0,
+  );
+  const leftWidth = leftSidebar.width;
 
   const writeToTerminal = useCallback((tabId: string, text: string) => {
     const writer = terminalWriters.current[tabId];
@@ -582,14 +170,23 @@ function App() {
     try {
       const list = await invoke<Host[]>("list_hosts");
       setHosts(list);
+      setSelectedHostIds((prev) =>
+        prev.filter((id) => list.some((host) => host.id === id)),
+      );
     } catch (err) {
-      setError(String(err));
+      reportError("加载主机列表失败", err);
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     loadHosts();
   }, [loadHosts]);
+
+  useEffect(() => {
+    if (showBatchEdit && selectedHosts.length <= 1) {
+      setShowBatchEdit(false);
+    }
+  }, [showBatchEdit, selectedHosts.length]);
 
   useEffect(() => {
     const unlisten = listen<PromptEvent>("prompt://request", (event) => {
@@ -602,30 +199,11 @@ function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(LEFT_WIDTH_KEY, String(leftWidth));
       window.localStorage.setItem(RIGHT_WIDTH_KEY, String(rightWidth));
     } catch {
       /* ignore storage errors */
     }
-  }, [leftWidth, rightWidth]);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("resize", close);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [contextMenu]);
+  }, [rightWidth]);
 
   function createSession(host: Host) {
     const id = createTabId();
@@ -660,6 +238,95 @@ function App() {
     }
   }
 
+  function startHostDragSelect(
+    event: React.MouseEvent<HTMLLIElement>,
+    anchorIndex: number,
+  ) {
+    if (event.button !== 0) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const scroller = event.currentTarget.closest(
+      ".overflow-y-auto",
+    ) as HTMLElement | null;
+    let moved = false;
+    let lastX = startX;
+    let lastY = startY;
+    let latestIds: string[] = [];
+    let rafId = 0;
+
+    const indexAtPoint = (x: number, y: number): number | null => {
+      const el = document.elementFromPoint(x, y);
+      const li = el?.closest("[data-host-index]") as HTMLElement | null;
+      if (!li) return null;
+      const parsed = Number(li.dataset.hostIndex);
+      return Number.isInteger(parsed) ? parsed : null;
+    };
+
+    const updateSelectionAt = (x: number, y: number) => {
+      const current = indexAtPoint(x, y);
+      if (current === null) return;
+      const start = Math.min(anchorIndex, current);
+      const end = Math.max(anchorIndex, current);
+      latestIds = hosts.slice(start, end + 1).map((host) => host.id);
+      setSelectedHostIds(latestIds);
+    };
+
+    const tick = () => {
+      if (!moved) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        let delta = 0;
+        if (lastY < rect.top + 28) delta = -10;
+        else if (lastY > rect.bottom - 28) delta = 10;
+        if (delta !== 0) {
+          const before = scroller.scrollTop;
+          scroller.scrollTop += delta;
+          if (scroller.scrollTop !== before) updateSelectionAt(lastX, lastY);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const onMove = (moveEvent: MouseEvent) => {
+      lastX = moveEvent.clientX;
+      lastY = moveEvent.clientY;
+      if (
+        !moved &&
+        Math.abs(moveEvent.clientX - startX) < 4 &&
+        Math.abs(moveEvent.clientY - startY) < 4
+      ) {
+        return;
+      }
+      if (!moved) {
+        moved = true;
+        document.body.style.userSelect = "none";
+        window.getSelection()?.removeAllRanges();
+      }
+      updateSelectionAt(moveEvent.clientX, moveEvent.clientY);
+    };
+
+    const onUp = () => {
+      window.cancelAnimationFrame(rafId);
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      if (moved) {
+        suppressHostClickRef.current = true;
+        window.setTimeout(() => {
+          suppressHostClickRef.current = false;
+        }, 0);
+        if (latestIds.length <= 1) setSelectedHostIds([]);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    rafId = window.requestAnimationFrame(tick);
+  }
+
   function closeTab(tabId: string) {
     setTabs((prev) => {
       const index = prev.findIndex((t) => t.id === tabId);
@@ -681,29 +348,20 @@ function App() {
     });
   }
 
-  function startResize(side: "left" | "right", event: React.MouseEvent) {
+  function startRightResize(event: React.MouseEvent) {
     event.preventDefault();
     const startX = event.clientX;
-    const startWidth = side === "left" ? leftWidth : rightWidth;
-    const otherWidth = side === "left" ? rightWidth : leftWidth;
-    const rightReserved = side === "left" ? (hasRightPanel ? otherWidth : 0) : otherWidth;
+    const startWidth = rightWidth;
+    const otherWidth = leftWidth;
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     const onMove = (moveEvent: MouseEvent) => {
       const delta = moveEvent.clientX - startX;
-      if (side === "left") {
-        const maxAllowed = Math.min(
-          LEFT_MAX,
-          Math.max(LEFT_MIN, window.innerWidth - rightReserved - MAIN_MIN),
-        );
-        setLeftWidth(Math.min(maxAllowed, Math.max(LEFT_MIN, startWidth + delta)));
-      } else {
-        const maxAllowed = Math.min(
-          RIGHT_MAX,
-          Math.max(RIGHT_MIN, window.innerWidth - otherWidth - MAIN_MIN),
-        );
-        setRightWidth(Math.min(maxAllowed, Math.max(RIGHT_MIN, startWidth - delta)));
-      }
+      const maxAllowed = Math.min(
+        RIGHT_MAX,
+        Math.max(RIGHT_MIN, window.innerWidth - otherWidth - MAIN_MIN),
+      );
+      setRightWidth(Math.min(maxAllowed, Math.max(RIGHT_MIN, startWidth - delta)));
     };
     const onUp = () => {
       document.body.style.cursor = "";
@@ -722,11 +380,23 @@ function App() {
     try {
       await invoke("respond_prompt", { id, approved });
     } catch (err) {
-      setError(String(err));
+      reportError("响应确认请求失败", err);
     }
   }
 
   async function removeHost(host: Host) {
+    if (host.managed_by === "cloud") {
+      notify({
+        level: "warning",
+        title: "云同步主机不可删除",
+        summary: "云同步自动创建的主机不可删除，请编辑主机配置 SSH 凭据。",
+        content: "云同步自动创建的主机不可删除，请编辑主机配置 SSH 凭据。",
+        page: "工作台",
+        pageId: "workspace",
+        key: "host-cloud-cannot-delete",
+      });
+      return;
+    }
     if (!confirm(`确定移除主机「${host.name}」？其保存的凭据也会被删除。`)) return;
     setContextMenu(null);
     try {
@@ -752,14 +422,19 @@ function App() {
         return next;
       });
       await loadHosts();
+      notify({
+        level: "success",
+        title: "主机已移除",
+        summary: `已移除主机「${host.name}」及其保存的凭据`,
+        page: "工作台",
+        pageId: "workspace",
+      });
     } catch (err) {
-      setError(String(err));
+      reportError("移除主机失败", err);
     }
   }
 
   async function importSshConfig() {
-    setError(null);
-    setNotice(null);
     try {
       const summary = await invoke<ImportSummary>("import_ssh_config", {
         file: null,
@@ -773,10 +448,17 @@ function App() {
       for (const skip of summary.skipped) {
         lines.push(`跳过 ${skip.name}：${skip.reason}`);
       }
-      setNotice(lines.join("\n"));
+      notify({
+        level: summary.skipped.length > 0 ? "warning" : "success",
+        title: "SSH 配置导入完成",
+        summary: lines[0],
+        content: lines.join("\n"),
+        page: "工作台",
+        pageId: "workspace",
+      });
       await loadHosts();
     } catch (err) {
-      setError(String(err));
+      reportError("导入 SSH 配置失败", err);
     }
   }
 
@@ -790,7 +472,7 @@ function App() {
     try {
       setKnownHosts(await invoke<KnownHost[]>("list_known_hosts"));
     } catch (err) {
-      setError(String(err));
+      reportError("加载已知主机失败", err);
     }
   }
 
@@ -804,8 +486,15 @@ function App() {
         port: item.port,
       });
       setKnownHosts(await invoke<KnownHost[]>("list_known_hosts"));
+      notify({
+        level: "success",
+        title: "已移除主机信任",
+        summary: `${item.host}:${item.port}`,
+        page: "工作台",
+        pageId: "workspace",
+      });
     } catch (err) {
-      setError(String(err));
+      reportError("移除主机信任失败", err);
     }
   }
 
@@ -819,7 +508,7 @@ function App() {
     try {
       setRules(await invoke<PolicyRule[]>("policy_rules"));
     } catch (err) {
-      setError(String(err));
+      reportError("加载策略规则失败", err);
     }
   }
 
@@ -842,7 +531,15 @@ function App() {
         res.exit_code,
       );
       if (!targetTabId || !writeToTerminal(targetTabId, transcript)) {
-        setError(transcript.replace(/\x1b\[[0-9;]*m/g, ""));
+        const plain = transcript.replace(/\x1b\[[0-9;]*m/g, "");
+        notify({
+          level: res.exit_code === 0 ? "info" : "warning",
+          title: "快速执行输出",
+          summary: plain.slice(0, 90),
+          content: plain,
+          page: "工作台",
+          pageId: "workspace",
+        });
       }
       setExecCmd("");
     } catch (err) {
@@ -850,7 +547,7 @@ function App() {
       if (targetTabId) {
         writeToTerminal(targetTabId, `\r\n\x1b[31m$ ${command}\r\n${message}\x1b[0m\r\n`);
       } else {
-        setError(message);
+        reportError("快速执行失败", message);
       }
     } finally {
       setExecBusy(false);
@@ -859,13 +556,27 @@ function App() {
 
   return (
     <div className="flex h-full flex-col bg-ink-950 text-slate-200">
-      <header className="flex items-center justify-between border-b border-ink-700 bg-ink-900 px-4 py-2">
-        <div className="flex items-center gap-3">
-          <span className="text-base font-semibold tracking-wide text-sky-400">
+      <header
+        data-tauri-drag-region
+        className="flex h-8 shrink-0 select-none items-stretch border-b border-ink-700 bg-ink-900 pl-3"
+      >
+        <div
+          data-tauri-drag-region
+          className="flex min-w-0 flex-1 items-center gap-3"
+        >
+          <span
+            data-tauri-drag-region
+            className="text-sm font-semibold tracking-wide text-sky-400"
+          >
             Mediterranean
           </span>
-          <span className="text-xs text-slate-500">v0.7.0</span>
-          <nav className="ml-3 flex items-center gap-1 text-xs">
+          <span data-tauri-drag-region className="text-xs text-slate-500">
+            v0.7.0
+          </span>
+          <nav
+            data-tauri-drag-region
+            className="ml-1 flex items-center gap-1 text-xs"
+          >
             <button
               onClick={() => setView("workspace")}
               className={`rounded px-2.5 py-1 ${
@@ -887,16 +598,6 @@ function App() {
               云平台
             </button>
             <button
-              onClick={() => setView("assets")}
-              className={`rounded px-2.5 py-1 ${
-                view === "assets"
-                  ? "bg-ink-700 text-sky-300"
-                  : "text-slate-400 hover:bg-ink-800"
-              }`}
-            >
-              主机资产
-            </button>
-            <button
               onClick={() => setView("registry")}
               className={`rounded px-2.5 py-1 ${
                 view === "registry"
@@ -904,7 +605,7 @@ function App() {
                   : "text-slate-400 hover:bg-ink-800"
               }`}
             >
-              注册中心
+              注册配置中心
             </button>
             <button
               onClick={() => setView("architecture")}
@@ -928,51 +629,21 @@ function App() {
             </button>
           </nav>
         </div>
-        <div className="flex items-center gap-2 text-xs">
-          <button
-            onClick={openKnownHosts}
-            className={`rounded border px-2.5 py-1 ${
-              knownHosts !== null
-                ? "border-sky-500 bg-ink-800 text-sky-300"
-                : "border-ink-600 text-slate-300 hover:bg-ink-800"
-            }`}
-          >
-            已知主机
-          </button>
-          <button
-            onClick={toggleRules}
-            className={`rounded border px-2.5 py-1 ${
-              rules !== null
-                ? "border-sky-500 bg-ink-800 text-sky-300"
-                : "border-ink-600 text-slate-300 hover:bg-ink-800"
-            }`}
-          >
-            策略规则
-          </button>
-        </div>
+        <WindowControls />
       </header>
 
-      {error && (
-        <div className="flex items-center justify-between bg-rose-900/40 px-4 py-1.5 text-xs text-rose-300">
-          <span className="break-all whitespace-pre-wrap">{error}</span>
-          <button onClick={() => setError(null)} className="ml-4 shrink-0 underline">
-            关闭
-          </button>
-        </div>
-      )}
-      {notice && (
-        <div className="flex items-start justify-between bg-sky-900/30 px-4 py-1.5 text-xs text-sky-200">
-          <span className="whitespace-pre-wrap">{notice}</span>
-          <button onClick={() => setNotice(null)} className="ml-4 shrink-0 underline">
-            关闭
-          </button>
-        </div>
-      )}
-
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <MessageCenterRail
+          onNavigatePage={(pageId) => {
+            const pages = ["workspace", "cloud", "registry", "architecture", "alerts"];
+            if (pages.includes(pageId)) {
+              setView(pageId as typeof view);
+            }
+          }}
+        />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {view === "cloud" ? (
         <CloudView />
-      ) : view === "assets" ? (
-        <AssetView />
       ) : view === "registry" ? (
         <RegistryView />
       ) : view === "architecture" ? (
@@ -981,12 +652,12 @@ function App() {
         <AlertsView />
       ) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside
-          className="flex shrink-0 flex-col border-r border-ink-700 bg-ink-900"
-          style={{ width: leftWidth }}
-        >
-          <div className="flex items-center justify-between px-3 py-2 text-sm">
-            <span className="font-medium text-slate-300">主机</span>
+        <SidebarPanel
+          title="主机"
+          width={leftWidth}
+          resizerTitle="拖动调整左侧主机栏宽度"
+          onResizeStart={leftSidebar.startResize}
+          actions={
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => loadHosts()}
@@ -1005,85 +676,92 @@ function App() {
               <button
                 onClick={() => {
                   setEditingHost(null);
-                  setShowAdd((v) => !v);
+                  setShowAdd(true);
                 }}
                 className="rounded bg-sky-600 px-2 py-1 text-xs text-white hover:bg-sky-500"
               >
-                {showAdd ? "收起" : "+ 添加"}
+                + 添加
               </button>
             </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-            {showAdd && (
-              <div className="mb-2">
-                <HostForm
-                  mode="add"
-                  onSaved={async () => {
-                    setShowAdd(false);
-                    await loadHosts();
-                  }}
-                  onCancel={() => setShowAdd(false)}
-                />
-              </div>
-            )}
-            {editingHost && (
-              <div className="mb-2">
-                <HostForm
-                  key={editingHost.id}
-                  mode="edit"
-                  host={editingHost}
-                  onSaved={async (updated) => {
-                    setTabs((prev) =>
-                      prev.map((t) =>
-                        t.host.id === updated.id ? { ...t, host: updated } : t,
-                      ),
-                    );
-                    setEditingHost(null);
-                    await loadHosts();
-                  }}
-                  onCancel={() => setEditingHost(null)}
-                />
-              </div>
-            )}
+          }
+        >
+
             {hosts.length === 0 && !showAdd && (
               <div className="px-2 py-6 text-center text-xs text-slate-500">
                 还没有主机，点击「+ 添加」或「导入配置」录入。
               </div>
             )}
+            {selectedHostIds.length > 1 && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded border border-sky-800/60 bg-sky-950/40 px-2 py-1 text-[11px] text-sky-200">
+                <span>已选中 {selectedHostIds.length} 台主机，右键可批量编辑</span>
+                <button
+                  onClick={() => setSelectedHostIds([])}
+                  className="shrink-0 text-slate-400 hover:text-slate-200"
+                >
+                  取消
+                </button>
+              </div>
+            )}
             <ul className="space-y-1.5">
-              {hosts.map((host) => {
+              {hosts.map((host, index) => {
                 const hostTabs = tabs.filter((t) => t.host.id === host.id);
                 const active = activeHost?.id === host.id;
                 const open = hostTabs.length > 0;
+                const multiSelected = selectedHostIds.includes(host.id);
                 return (
                   <li
                     key={host.id}
+                    data-host-index={index}
+                    onMouseDown={(event) => startHostDragSelect(event, index)}
                     onContextMenu={(event) => {
                       event.preventDefault();
+                      const multi =
+                        selectedHostIds.length > 1 &&
+                        selectedHostIds.includes(host.id);
+                      if (!multi && selectedHostIds.length > 0) {
+                        setSelectedHostIds([]);
+                      }
                       setContextMenu({
                         host,
-                        x: Math.min(event.clientX, Math.max(8, window.innerWidth - 188)),
-                        y: Math.min(event.clientY, Math.max(8, window.innerHeight - 132)),
+                        multi,
+                        ...contextMenuPosition(event, multi ? 164 : 132),
                       });
                     }}
                     className={`group rounded border px-2.5 py-2 text-xs ${
-                      active
-                        ? "border-sky-500 bg-ink-800"
-                        : "border-ink-700 bg-ink-900 hover:border-ink-600 hover:bg-ink-800/60"
+                      multiSelected
+                        ? "border-sky-500 bg-sky-950/50 ring-1 ring-sky-500/40"
+                        : active
+                          ? "border-sky-500 bg-ink-800"
+                          : "border-ink-700 bg-ink-900 hover:border-ink-600 hover:bg-ink-800/60"
                     }`}
                   >
                     <button
                       className="w-full min-w-0 text-left"
                       onClick={(event) => {
-                        if (event.detail === 1) queueHostClick(host);
-                        else cancelQueuedHostClick();
+                        if (suppressHostClickRef.current) {
+                          suppressHostClickRef.current = false;
+                          event.preventDefault();
+                          return;
+                        }
+                        if (event.detail === 1) {
+                          setSelectedHostIds([]);
+                          queueHostClick(host);
+                        } else {
+                          cancelQueuedHostClick();
+                        }
                       }}
                       onDoubleClick={(event) => {
+                        if (suppressHostClickRef.current) {
+                          suppressHostClickRef.current = false;
+                          event.preventDefault();
+                          return;
+                        }
                         event.preventDefault();
+                        setSelectedHostIds([]);
                         cancelQueuedHostClick();
                         createSession(host);
                       }}
-                      title="单击切换已有会话，双击打开新会话；右键编辑/移除"
+                      title="单击切换已有会话，双击打开新会话；按住左键上下拖拽可多选，右键编辑/批量编辑/移除"
                     >
                       <div className="flex items-center gap-1.5 truncate font-medium text-slate-200">
                         {open && (
@@ -1100,8 +778,18 @@ function App() {
                           </span>
                         )}
                       </div>
-                      <div className="truncate text-slate-500">
-                        {host.username}@{host.address}:{host.port}
+                      <div className="flex items-center gap-1.5 truncate text-slate-500">
+                        <span className="truncate">
+                          {host.username}@{host.address}:{host.port}
+                        </span>
+                        {host.managed_by === "cloud" && (
+                          <span
+                            className="shrink-0 rounded bg-emerald-950/70 px-1 py-0.5 text-[9px] text-emerald-300"
+                            title={`云同步自动创建（${host.cloud_provider ?? "cloud"}），不可删除`}
+                          >
+                            云端自动
+                          </span>
+                        )}
                       </div>
                     </button>
                     {host.tags.length > 0 && (
@@ -1120,57 +808,76 @@ function App() {
                 );
               })}
             </ul>
-          </div>
-        </aside>
-
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          title="拖动调整左侧主机栏宽度"
-          onMouseDown={(event) => startResize("left", event)}
-          className="w-1 shrink-0 cursor-col-resize bg-ink-800/80 transition-colors hover:bg-sky-500/70 active:bg-sky-500"
-        />
+          
+        </SidebarPanel>
 
         <main className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex shrink-0 items-stretch border-b border-ink-700 bg-ink-900 text-xs">
+            <div className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto px-2 pt-1.5">
+              {tabs.map((tab, index) => {
+                const active = tab.id === activeId;
+                const sameHostBefore = tabs
+                  .slice(0, index + 1)
+                  .filter((t) => t.host.id === tab.host.id).length;
+                const sameHostTotal = tabs.filter(
+                  (t) => t.host.id === tab.host.id,
+                ).length;
+                const label =
+                  sameHostTotal > 1
+                    ? `${tab.host.name} #${sameHostBefore}`
+                    : tab.host.name;
+                return (
+                  <div
+                    key={tab.id}
+                    className={`group flex shrink-0 items-center gap-2 rounded-t border border-b-0 px-2.5 py-1.5 ${
+                      active
+                        ? "border-ink-600 bg-ink-950 text-sky-300"
+                        : "border-transparent text-slate-400 hover:bg-ink-800"
+                    }`}
+                  >
+                    <button onClick={() => setActiveId(tab.id)}>
+                      {label}
+                    </button>
+                    <button
+                      onClick={() => closeTab(tab.id)}
+                      className="text-slate-500 hover:text-rose-400"
+                      title="关闭会话"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })}
+              {tabs.length === 0 && (
+                <span className="px-1 pb-1.5 text-slate-600">会话标签</span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5 border-l border-ink-700/60 px-2">
+              <button
+                onClick={openKnownHosts}
+                className={`rounded border px-2 py-0.5 text-[11px] ${
+                  knownHosts !== null
+                    ? "border-sky-500 bg-ink-800 text-sky-300"
+                    : "border-ink-600 text-slate-300 hover:bg-ink-800"
+                }`}
+              >
+                已知主机
+              </button>
+              <button
+                onClick={toggleRules}
+                className={`rounded border px-2 py-0.5 text-[11px] ${
+                  rules !== null
+                    ? "border-sky-500 bg-ink-800 text-sky-300"
+                    : "border-ink-600 text-slate-300 hover:bg-ink-800"
+                }`}
+              >
+                策略规则
+              </button>
+            </div>
+          </div>
+
           {tabs.length > 0 ? (
             <>
-              <div className="flex items-center gap-1 overflow-x-auto border-b border-ink-700 bg-ink-900 px-2 pt-1.5 text-xs">
-                {tabs.map((tab, index) => {
-                  const active = tab.id === activeId;
-                  const sameHostBefore = tabs
-                    .slice(0, index + 1)
-                    .filter((t) => t.host.id === tab.host.id).length;
-                  const sameHostTotal = tabs.filter(
-                    (t) => t.host.id === tab.host.id,
-                  ).length;
-                  const label =
-                    sameHostTotal > 1
-                      ? `${tab.host.name} #${sameHostBefore}`
-                      : tab.host.name;
-                  return (
-                    <div
-                      key={tab.id}
-                      className={`group flex shrink-0 items-center gap-2 rounded-t border border-b-0 px-2.5 py-1.5 ${
-                        active
-                          ? "border-ink-600 bg-ink-950 text-sky-300"
-                          : "border-transparent text-slate-400 hover:bg-ink-800"
-                      }`}
-                    >
-                      <button onClick={() => setActiveId(tab.id)}>
-                        {label}
-                      </button>
-                      <button
-                        onClick={() => closeTab(tab.id)}
-                        className="text-slate-500 hover:text-rose-400"
-                        title="关闭会话"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
               {activeHost && (
                 <>
                   <div className="flex items-center justify-between border-b border-ink-700 bg-ink-900/60 px-4 py-1.5 text-xs">
@@ -1289,7 +996,7 @@ function App() {
             role="separator"
             aria-orientation="vertical"
             title="拖动调整右侧面板宽度"
-            onMouseDown={(event) => startResize("right", event)}
+            onMouseDown={(event) => startRightResize(event)}
             className="relative z-20 w-1 shrink-0 cursor-col-resize bg-ink-800/80 transition-colors hover:bg-sky-500/70 active:bg-sky-500"
           />
         )}
@@ -1406,43 +1113,104 @@ function App() {
         )}
       </div>
       )}
+        </div>
+      </div>
+
+      {showAdd && (
+        <Modal title="添加主机" onClose={() => setShowAdd(false)}>
+          <HostForm
+            mode="add"
+            onSaved={async () => {
+              setShowAdd(false);
+              await loadHosts();
+            }}
+            onCancel={() => setShowAdd(false)}
+          />
+        </Modal>
+      )}
+      {editingHost && (
+        <Modal
+          title={`编辑主机：${editingHost.name}`}
+          onClose={() => setEditingHost(null)}
+        >
+          <HostForm
+            key={editingHost.id}
+            mode="edit"
+            host={editingHost}
+            onSaved={async (updated) => {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.host.id === updated.id ? { ...t, host: updated } : t,
+                ),
+              );
+              setEditingHost(null);
+              await loadHosts();
+            }}
+            onCancel={() => setEditingHost(null)}
+          />
+        </Modal>
+      )}
+
+      {showBatchEdit && selectedHosts.length > 1 && (
+        <Modal
+          title={`批量编辑主机（${selectedHosts.length} 台）`}
+          onClose={() => setShowBatchEdit(false)}
+        >
+          <HostBatchForm
+            key={selectedHosts.map((h) => h.id).join(",")}
+            hosts={selectedHosts}
+            onSaved={async (updated) => {
+              const byId = new Map(updated.map((host) => [host.id, host]));
+              setTabs((prev) =>
+                prev.map((t) => {
+                  const next = byId.get(t.host.id);
+                  return next ? { ...t, host: next } : t;
+                }),
+              );
+              setShowBatchEdit(false);
+              setSelectedHostIds([]);
+              await loadHosts();
+            }}
+            onCancel={() => setShowBatchEdit(false)}
+          />
+        </Modal>
+      )}
 
       {contextMenu && (
-        <div
-          className="fixed z-[60] w-44 overflow-hidden rounded-lg border border-ink-600 bg-ink-900 py-1 text-xs shadow-2xl"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onMouseDown={(event) => event.stopPropagation()}
-          onContextMenu={(event) => event.preventDefault()}
-        >
-          <button
-            className="flex w-full items-center px-3 py-1.5 text-left text-slate-300 hover:bg-ink-800"
-            onClick={() => {
-              const host = contextMenu.host;
-              setContextMenu(null);
-              createSession(host);
-            }}
-          >
-            新建会话
-          </button>
-          <div className="my-1 border-t border-ink-700" />
-          <button
-            className="flex w-full items-center px-3 py-1.5 text-left text-slate-300 hover:bg-ink-800"
-            onClick={() => {
-              const host = contextMenu.host;
-              setContextMenu(null);
-              setShowAdd(false);
-              setEditingHost(host);
-            }}
-          >
-            编辑主机
-          </button>
-          <button
-            className="flex w-full items-center px-3 py-1.5 text-left text-rose-400 hover:bg-rose-950/40"
-            onClick={() => removeHost(contextMenu.host)}
-          >
-            移除主机
-          </button>
-        </div>
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          items={[
+            {
+              label: "新建会话",
+              onClick: () => createSession(contextMenu.host),
+            },
+            contextMenu.multi
+              ? {
+                  label: `批量编辑主机（${selectedHostIds.length} 台）`,
+                  separatorBefore: true,
+                  onClick: () => setShowBatchEdit(true),
+                }
+              : {
+                  label: "编辑主机",
+                  separatorBefore: true,
+                  onClick: () => {
+                    setShowAdd(false);
+                    setEditingHost(contextMenu.host);
+                  },
+                },
+            ...(contextMenu.host.managed_by === "cloud"
+              ? []
+              : [
+                  {
+                    label: "移除主机",
+                    danger: true,
+                    onClick: () => removeHost(contextMenu.host),
+                  },
+                ]),
+          ]}
+        />
       )}
 
       {prompt && (
@@ -1532,4 +1300,10 @@ function App() {
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <MessageCenterProvider>
+      <AppContent />
+    </MessageCenterProvider>
+  );
+}

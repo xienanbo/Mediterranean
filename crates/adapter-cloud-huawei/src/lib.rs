@@ -9,7 +9,9 @@ use chrono::Utc;
 use cloud_common::{
     base64_encode, hmac_sha1, hmac_sha256, http_client, percent_encode, sha256_hex,
 };
-use domain::{CloudCostItem, CloudCostSummary, CloudInstance, CloudResource};
+use domain::{
+    CloudCostItem, CloudCostSummary, CloudInstance, CloudInstanceMetrics, CloudResource,
+};
 use ports::{CloudCredentials, CloudProvider, PortError};
 use serde_json::{Value, json};
 
@@ -835,6 +837,71 @@ async fn fetch_elb(
             &item,
         ));
     }
+    // Pools + backend members enrich ELB data so the architecture graph can
+    // draw ELB → ECS backend connections.
+    let mut pools_by_lb: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    if let Ok(pools_json) = huawei_request(
+        client,
+        "GET",
+        &host,
+        &format!("/v3/{project_id}/elb/pools"),
+        &[("limit", "2000".to_string())],
+        None,
+        &[],
+        creds,
+    )
+    .await
+    {
+        for pool in array(&pools_json, "pools") {
+            let pool_id = s(&pool, "id").unwrap_or_default().to_string();
+            if pool_id.is_empty() {
+                continue;
+            }
+            let members = match huawei_request(
+                client,
+                "GET",
+                &host,
+                &format!("/v3/{project_id}/elb/pools/{pool_id}/members"),
+                &[("limit", "1000".to_string())],
+                None,
+                &[],
+                creds,
+            )
+            .await
+            {
+                Ok(json) => array(&json, "members"),
+                Err(_) => Vec::new(),
+            };
+            let listener_ids: Vec<String> = array(&pool, "listeners")
+                .iter()
+                .filter_map(|item| s(item, "id").map(str::to_string))
+                .collect();
+            let entry = json!({
+                "id": pool_id,
+                "name": s(&pool, "name"),
+                "protocol": s(&pool, "protocol"),
+                "listener_ids": listener_ids,
+                "members": members,
+            });
+            for lb in array(&pool, "loadbalancers") {
+                if let Some(lb_id) = s(&lb, "id") {
+                    pools_by_lb
+                        .entry(lb_id.to_string())
+                        .or_default()
+                        .push(entry.clone());
+                }
+            }
+        }
+    }
+    for resource in &mut out {
+        if resource.resource_type == "elb" {
+            if let Some(pools) = pools_by_lb.remove(&resource.resource_id) {
+                if let Some(obj) = resource.data.as_object_mut() {
+                    obj.insert("pools".into(), Value::Array(pools));
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -1106,6 +1173,83 @@ async fn fetch_obs_buckets(
     Ok(out)
 }
 
+const CES_METRICS: [(&str, &str); 8] = [
+    ("SYS.ECS", "cpu_util"),
+    ("AGT.ECS", "mem_usedPercent"),
+    ("SYS.ECS", "mem_util"),
+    ("SYS.ECS", "network_vm_connections"),
+    ("SYS.ECS", "disk_read_bytes_rate"),
+    ("SYS.ECS", "disk_write_bytes_rate"),
+    ("SYS.ECS", "network_incoming_bytes_aggregate_rate"),
+    ("SYS.ECS", "network_outgoing_bytes_aggregate_rate"),
+];
+
+/// Parse a Cloud Eye `batch-query-metric-data` response into per-instance
+/// metrics, taking the latest datapoint of each series.
+pub fn parse_ces_metrics(json: &Value) -> BTreeMap<String, CloudInstanceMetrics> {
+    let now = Utc::now();
+    let mut map: BTreeMap<String, CloudInstanceMetrics> = BTreeMap::new();
+    for item in array(json, "metrics") {
+        let namespace = item["namespace"].as_str().unwrap_or("");
+        let metric_name = item["metric_name"].as_str().unwrap_or("");
+        let instance_id = item["dimensions"]
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|d| d["value"].as_str())
+            .unwrap_or("");
+        if instance_id.is_empty() {
+            continue;
+        }
+        let value = item["datapoints"]
+            .as_array()
+            .and_then(|points| points.last())
+            .and_then(|point| {
+                point["average"]
+                    .as_f64()
+                    .or_else(|| point["sum"].as_f64())
+                    .or_else(|| point["max"].as_f64())
+            });
+        let entry = map
+            .entry(instance_id.to_string())
+            .or_insert_with(|| CloudInstanceMetrics {
+                provider: "huawei".to_string(),
+                account_id: String::new(),
+                instance_id: instance_id.to_string(),
+                cpu_percent: None,
+                memory_percent: None,
+                connections: None,
+                disk_read_bps: None,
+                disk_write_bps: None,
+                net_rx_bps: None,
+                net_tx_bps: None,
+                collected_at: now,
+            });
+        let Some(value) = value else { continue };
+        match (namespace, metric_name) {
+            ("SYS.ECS", "cpu_util") => entry.cpu_percent = Some(value),
+            ("AGT.ECS", "mem_usedPercent") => entry.memory_percent = Some(value),
+            ("SYS.ECS", "mem_util") => {
+                if entry.memory_percent.is_none() {
+                    entry.memory_percent = Some(value);
+                }
+            }
+            ("SYS.ECS", "network_vm_connections") => {
+                entry.connections = Some(value.max(0.0).round() as u64)
+            }
+            ("SYS.ECS", "disk_read_bytes_rate") => entry.disk_read_bps = Some(value),
+            ("SYS.ECS", "disk_write_bytes_rate") => entry.disk_write_bps = Some(value),
+            ("SYS.ECS", "network_incoming_bytes_aggregate_rate") => {
+                entry.net_rx_bps = Some(value)
+            }
+            ("SYS.ECS", "network_outgoing_bytes_aggregate_rate") => {
+                entry.net_tx_bps = Some(value)
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
 async fn project_id_for_region(
     client: &reqwest::Client,
     creds: &CloudCredentials,
@@ -1226,6 +1370,105 @@ impl CloudProvider for HuaweiCloud {
             }
             if let Ok(mut buckets) = fetch_obs_buckets(&self.client, creds, region).await {
                 out.append(&mut buckets);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn test_connection(
+        &self,
+        creds: &CloudCredentials,
+        regions: &[String],
+    ) -> Result<String, PortError> {
+        let region = regions
+            .first()
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_REGIONS[0]);
+        let project_id = project_id_for_region(&self.client, creds, region).await?;
+        let host = format!("ecs.{region}.myhuaweicloud.com");
+        huawei_get(
+            &self.client,
+            &host,
+            &ecs_servers_detail_path(&project_id),
+            &[("limit", "1".to_string()), ("offset", "1".to_string())],
+            creds,
+        )
+        .await?;
+        Ok(format!(
+            "连接成功：华为云鉴权通过，{region} 可访问 ECS API"
+        ))
+    }
+
+    async fn get_instance_metrics(
+        &self,
+        creds: &CloudCredentials,
+        _regions: &[String],
+        instances: &[CloudInstance],
+    ) -> Result<Vec<CloudInstanceMetrics>, PortError> {
+        let mut by_region: BTreeMap<String, Vec<&CloudInstance>> = BTreeMap::new();
+        for instance in instances {
+            if !instance.provider.is_empty() && instance.provider != "huawei" {
+                continue;
+            }
+            by_region
+                .entry(instance.region.clone())
+                .or_default()
+                .push(instance);
+        }
+        if by_region.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let from_ms = now_ms - 3_600_000;
+        let mut out = Vec::new();
+        for (region, list) in by_region {
+            let project_id = project_id_for_region(&self.client, creds, &region).await?;
+            let host = format!("ces.{region}.myhuaweicloud.com");
+            // Keep each request within the CES 3000-datapoint limit
+            // (25 instances * 8 metrics * 12 points = 2400).
+            for chunk in list.chunks(25) {
+                let metrics: Vec<Value> = chunk
+                    .iter()
+                    .flat_map(|instance| {
+                        CES_METRICS.iter().map(move |(namespace, name)| {
+                            json!({
+                                "namespace": namespace,
+                                "metric_name": name,
+                                "dimensions": [{
+                                    "name": "instance_id",
+                                    "value": instance.instance_id,
+                                }],
+                            })
+                        })
+                    })
+                    .collect();
+                let body = json!({
+                    "metrics": metrics,
+                    "from": from_ms,
+                    "to": now_ms,
+                    "period": "300",
+                    "filter": "average",
+                })
+                .to_string();
+                let json = huawei_request(
+                    &self.client,
+                    "POST",
+                    &host,
+                    &format!("/V1.0/{project_id}/batch-query-metric-data"),
+                    &[],
+                    Some(&body),
+                    &[],
+                    creds,
+                )
+                .await?;
+                let mut parsed = parse_ces_metrics(&json);
+                for instance in chunk {
+                    if let Some(mut sample) = parsed.remove(&instance.instance_id) {
+                        sample.provider = "huawei".to_string();
+                        sample.account_id = instance.account_id.clone();
+                        out.push(sample);
+                    }
+                }
             }
         }
         Ok(out)
@@ -1440,5 +1683,62 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(total, 121.0);
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn parses_ces_metrics_fixture() {
+        let json = json!({
+            "metrics": [
+                {
+                    "namespace": "SYS.ECS",
+                    "metric_name": "cpu_util",
+                    "dimensions": [{ "name": "instance_id", "value": "ecs-1" }],
+                    "unit": "%",
+                    "datapoints": [
+                        { "average": 20.0, "timestamp": 1 },
+                        { "average": 33.5, "timestamp": 2 }
+                    ]
+                },
+                {
+                    "namespace": "AGT.ECS",
+                    "metric_name": "mem_usedPercent",
+                    "dimensions": [{ "name": "instance_id", "value": "ecs-1" }],
+                    "datapoints": [{ "average": 61.2, "timestamp": 2 }]
+                },
+                {
+                    "namespace": "SYS.ECS",
+                    "metric_name": "network_vm_connections",
+                    "dimensions": [{ "name": "instance_id", "value": "ecs-1" }],
+                    "datapoints": [{ "average": 114.0, "timestamp": 2 }]
+                },
+                {
+                    "namespace": "SYS.ECS",
+                    "metric_name": "disk_read_bytes_rate",
+                    "dimensions": [{ "name": "instance_id", "value": "ecs-1" }],
+                    "datapoints": [{ "average": 1024.0, "timestamp": 2 }]
+                },
+                {
+                    "namespace": "SYS.ECS",
+                    "metric_name": "network_outgoing_bytes_aggregate_rate",
+                    "dimensions": [{ "name": "instance_id", "value": "ecs-1" }],
+                    "datapoints": [{ "average": 2048.0, "timestamp": 2 }]
+                },
+                {
+                    "namespace": "SYS.ECS",
+                    "metric_name": "cpu_util",
+                    "dimensions": [{ "name": "instance_id", "value": "ecs-2" }],
+                    "datapoints": []
+                }
+            ]
+        });
+        let parsed = parse_ces_metrics(&json);
+        let first = parsed.get("ecs-1").unwrap();
+        assert_eq!(first.cpu_percent, Some(33.5));
+        assert_eq!(first.memory_percent, Some(61.2));
+        assert_eq!(first.connections, Some(114));
+        assert_eq!(first.disk_read_bps, Some(1024.0));
+        assert_eq!(first.net_tx_bps, Some(2048.0));
+        let second = parsed.get("ecs-2").unwrap();
+        assert_eq!(second.cpu_percent, None);
     }
 }

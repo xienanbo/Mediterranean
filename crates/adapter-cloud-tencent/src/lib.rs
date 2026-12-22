@@ -328,6 +328,31 @@ impl CloudProvider for TencentCloud {
         Ok(out)
     }
 
+    async fn test_connection(
+        &self,
+        creds: &CloudCredentials,
+        regions: &[String],
+    ) -> Result<String, PortError> {
+        let region = regions
+            .first()
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_REGIONS[0]);
+        let response = call_api(
+            &self.client,
+            creds,
+            "cvm",
+            "2017-03-12",
+            "DescribeInstances",
+            Some(region),
+            json!({ "Offset": 0, "Limit": 1 }),
+        )
+        .await?;
+        let total = response["TotalCount"].as_u64().unwrap_or(0);
+        Ok(format!(
+            "连接成功：腾讯云鉴权通过，{region} 共 {total} 台 CVM 实例"
+        ))
+    }
+
     async fn get_costs(
         &self,
         creds: &CloudCredentials,

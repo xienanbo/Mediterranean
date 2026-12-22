@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
+
 use domain::{
     CloudAccount, CloudInstance, CloudResource, Host, RegistrySource, ServiceInstance,
     TopologyEdge, TopologyGraph, TopologyNode,
@@ -8,9 +9,8 @@ use domain::{
 use serde_json::Value;
 
 use crate::cloud::link_instance_to_host;
-use crate::{App, AppError};
 
-fn node(
+pub(super) fn node(
     id: String,
     kind: &str,
     label: String,
@@ -26,7 +26,7 @@ fn node(
     }
 }
 
-fn edge(source: &str, target: &str, kind: &str, label: Option<String>) -> TopologyEdge {
+pub(super) fn edge(source: &str, target: &str, kind: &str, label: Option<String>) -> TopologyEdge {
     TopologyEdge {
         source: source.to_string(),
         target: target.to_string(),
@@ -35,7 +35,7 @@ fn edge(source: &str, target: &str, kind: &str, label: Option<String>) -> Topolo
     }
 }
 
-fn insert_opt(meta: &mut BTreeMap<String, String>, key: &str, value: Option<String>) {
+pub(super) fn insert_opt(meta: &mut BTreeMap<String, String>, key: &str, value: Option<String>) {
     if let Some(value) = value {
         if !value.is_empty() {
             meta.insert(key.to_string(), value);
@@ -43,11 +43,11 @@ fn insert_opt(meta: &mut BTreeMap<String, String>, key: &str, value: Option<Stri
     }
 }
 
-fn jstr(value: &Value, key: &str) -> Option<String> {
+pub(super) fn jstr(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(jvalue_to_string)
 }
 
-fn jvalue_to_string(value: &Value) -> Option<String> {
+pub(super) fn jvalue_to_string(value: &Value) -> Option<String> {
     match value {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -56,7 +56,7 @@ fn jvalue_to_string(value: &Value) -> Option<String> {
     }
 }
 
-fn jarr<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
+pub(super) fn jarr<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
     value
         .get(key)
         .and_then(|v| v.as_array())
@@ -64,7 +64,7 @@ fn jarr<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
         .unwrap_or_default()
 }
 
-fn id_of(value: &Value) -> Option<String> {
+pub(super) fn id_of(value: &Value) -> Option<String> {
     if let Some(obj) = value.as_object() {
         for key in ["id", "eip_id", "publicip_id", "loadbalancer_id", "server_id"] {
             if let Some(v) = obj.get(key).and_then(jvalue_to_string) {
@@ -75,7 +75,7 @@ fn id_of(value: &Value) -> Option<String> {
     jvalue_to_string(value)
 }
 
-fn join_ids(value: &Value, key: &str) -> Option<String> {
+pub(super) fn join_ids(value: &Value, key: &str) -> Option<String> {
     let parts: Vec<String> = jarr(value, key).iter().filter_map(|v| id_of(v)).collect();
     if parts.is_empty() {
         None
@@ -84,7 +84,7 @@ fn join_ids(value: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn join_values(value: &Value, key: &str) -> Option<String> {
+pub(super) fn join_values(value: &Value, key: &str) -> Option<String> {
     let parts: Vec<String> = jarr(value, key).iter().filter_map(|v| jvalue_to_string(v)).collect();
     if parts.is_empty() {
         None
@@ -93,18 +93,25 @@ fn join_values(value: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn resource_kind(resource_type: &str) -> String {
+pub(super) fn resource_kind(resource_type: &str) -> String {
     format!("cloud_{resource_type}")
 }
 
-fn resource_node_id(resource: &CloudResource) -> String {
+pub(super) fn resource_node_id(resource: &CloudResource) -> String {
     format!(
         "cloud_{}:{}:{}",
         resource.resource_type, resource.account_id, resource.resource_id
     )
 }
 
-fn resource_node_label(resource: &CloudResource) -> (Option<String>, BTreeMap<String, String>) {
+pub(super) fn service_instance_node_id(inst: &ServiceInstance) -> String {
+    format!(
+        "service_instance:{}:{}:{}:{}:{}:{}",
+        inst.registry_id, inst.namespace, inst.group, inst.service, inst.ip, inst.port
+    )
+}
+
+pub(super) fn resource_node_label(resource: &CloudResource) -> (Option<String>, BTreeMap<String, String>) {
     let mut meta = BTreeMap::new();
     let data = &resource.data;
     let sublabel = match resource.resource_type.as_str() {
@@ -354,6 +361,13 @@ pub(crate) fn build_topology_graph(
     // Indexes for relationship matching.
     let mut instance_idx: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut ip_idx: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut services_by_ip: BTreeMap<String, Vec<&ServiceInstance>> = BTreeMap::new();
+    for service in service_instances {
+        services_by_ip
+            .entry(service.ip.clone())
+            .or_default()
+            .push(service);
+    }
     for instance in cloud_instances {
         let instance_node_id =
             format!("cloud_instance:{}:{}", instance.account_id, instance.instance_id);
@@ -390,6 +404,26 @@ pub(crate) fn build_topology_graph(
             Some(instance.instance_id.clone()),
             meta,
         ));
+        let mut matched_service_ids: BTreeSet<String> = BTreeSet::new();
+        for (ip, reason) in [
+            (instance.private_ip.as_deref(), "private_ip"),
+            (instance.public_ip.as_deref(), "public_ip"),
+        ] {
+            let Some(ip) = ip else { continue };
+            if let Some(list) = services_by_ip.get(ip) {
+                for service in list {
+                    let sid = service_instance_node_id(service);
+                    if matched_service_ids.insert(sid.clone()) {
+                        edges.push(edge(
+                            &sid,
+                            &instance_node_id,
+                            "runs_on",
+                            Some(reason.to_string()),
+                        ));
+                    }
+                }
+            }
+        }
         instance_idx.insert(
             (instance.account_id.clone(), instance.instance_id.clone()),
             instance_node_id.clone(),
@@ -461,6 +495,19 @@ pub(crate) fn build_topology_graph(
             .get(&(account.to_string(), rtype.to_string(), rid.to_string()))
             .cloned()
     };
+    let listener_ports: BTreeMap<(String, String), (String, String)> = cloud_resources
+        .iter()
+        .filter(|r| r.resource_type == "listener")
+        .map(|r| {
+            (
+                (r.account_id.clone(), r.resource_id.clone()),
+                (
+                    jstr(&r.data, "protocol").unwrap_or_else(|| "TCP".into()),
+                    jstr(&r.data, "protocol_port").unwrap_or_default(),
+                ),
+            )
+        })
+        .collect();
 
     for resource in cloud_resources {
         let src = resource_node_id(resource);
@@ -557,6 +604,37 @@ pub(crate) fn build_topology_graph(
                         }
                     }
                 }
+                // ELB backend pools → cloud instances (matched by member IP).
+                for pool in jarr(&resource.data, "pools") {
+                    let mut listen_labels: Vec<String> = jarr(pool, "listener_ids")
+                        .iter()
+                        .filter_map(|v| jvalue_to_string(v))
+                        .filter_map(|id| listener_ports.get(&(acc.to_string(), id)))
+                        .map(|(proto, port)| format!("{proto}:{port}"))
+                        .collect();
+                    listen_labels.sort();
+                    listen_labels.dedup();
+                    let listen = if listen_labels.is_empty() {
+                        jstr(pool, "protocol").unwrap_or_default()
+                    } else {
+                        listen_labels.join(",")
+                    };
+                    for member in jarr(pool, "members") {
+                        let Some(address) = jstr(member, "address") else {
+                            continue;
+                        };
+                        let Some(inst) = ip_idx.get(&(acc.to_string(), address)) else {
+                            continue;
+                        };
+                        let member_port = jstr(member, "protocol_port").unwrap_or_default();
+                        let label = if listen.is_empty() {
+                            format!("backend:{member_port}")
+                        } else {
+                            format!("{listen}→{member_port}")
+                        };
+                        edges.push(edge(&src, inst, "forwards_to", Some(label)));
+                    }
+                }
             }
             "listener" => {
                 let mut lb_ids: Vec<String> = jarr(&resource.data, "loadbalancers")
@@ -626,19 +704,24 @@ pub(crate) fn build_topology_graph(
         .iter()
         .map(|r| (r.id.as_str(), r.name.as_str()))
         .collect();
+    // Namespaces are discovered per connection; summarize them on the node.
+    let mut registry_namespaces: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for inst in service_instances {
+        registry_namespaces
+            .entry(inst.registry_id.clone())
+            .or_default()
+            .insert(inst.namespace.clone());
+    }
     for registry in registries {
         let mut meta = BTreeMap::new();
         meta.insert("provider".into(), registry.provider.clone());
         meta.insert("server_url".into(), registry.server_url.clone());
-        meta.insert(
-            "namespace".into(),
-            if registry.namespace.is_empty() {
-                "public".to_string()
-            } else {
-                registry.namespace.clone()
-            },
-        );
-        meta.insert("group".into(), registry.group.clone());
+        if let Some(namespaces) = registry_namespaces.get(&registry.id) {
+            meta.insert(
+                "namespaces".into(),
+                namespaces.iter().cloned().collect::<Vec<_>>().join(","),
+            );
+        }
         insert_opt(&mut meta, "username", registry.username.clone());
         push_node(node(
             format!("registry:{}", registry.id),
@@ -666,7 +749,7 @@ pub(crate) fn build_topology_graph(
         }
     }
     for ((registry_id, namespace, group, service), (total, healthy)) in &services {
-        let service_node_id = format!("service:{registry_id}:{group}:{service}");
+        let service_node_id = format!("service:{registry_id}:{namespace}:{group}:{service}");
         let mut meta = BTreeMap::new();
         meta.insert("registry_id".into(), registry_id.clone());
         insert_opt(
@@ -697,13 +780,10 @@ pub(crate) fn build_topology_graph(
 
     for inst in service_instances {
         let service_node_id = format!(
-            "service:{}:{}:{}",
-            inst.registry_id, inst.group, inst.service
+            "service:{}:{}:{}:{}",
+            inst.registry_id, inst.namespace, inst.group, inst.service
         );
-        let instance_node_id = format!(
-            "service_instance:{}:{}:{}:{}:{}",
-            inst.registry_id, inst.group, inst.service, inst.ip, inst.port
-        );
+        let instance_node_id = service_instance_node_id(inst);
         let mut meta = BTreeMap::new();
         meta.insert("healthy".into(), inst.healthy.to_string());
         meta.insert("enabled".into(), inst.enabled.to_string());
@@ -752,257 +832,5 @@ pub(crate) fn build_topology_graph(
         nodes,
         edges,
         generated_at: Utc::now(),
-    }
-}
-
-impl App {
-    /// Build the unified architecture graph (cloud resources + hosts + registry services).
-    pub async fn get_architecture_graph(&self) -> Result<TopologyGraph, AppError> {
-        let accounts = self.cloud_store.list_accounts().await?;
-        let cloud_instances = self.cloud_store.list_instances(None).await?;
-        let cloud_resources = self.cloud_store.list_resources(None).await?;
-        let hosts = self.hosts.list().await?;
-        let registries = self.registry_store.list_sources().await?;
-        let service_instances = self.registry_store.list_instances(None).await?;
-        Ok(build_topology_graph(
-            &accounts,
-            &cloud_instances,
-            &cloud_resources,
-            &hosts,
-            &registries,
-            &service_instances,
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use domain::AuthMethod;
-
-    fn host(id: &str, name: &str, address: &str) -> Host {
-        let now = Utc::now();
-        Host {
-            id: id.into(),
-            name: name.into(),
-            address: address.into(),
-            port: 22,
-            username: "root".into(),
-            auth: AuthMethod::Password { secret_ref: "x".into() },
-            tags: vec![],
-            created_at: now,
-            updated_at: now,
-        }
-    }
-
-    #[test]
-    fn builds_expected_topology_without_account_nodes() {
-        let now = Utc::now();
-        let accounts = vec![CloudAccount {
-            id: "acc-1".into(),
-            name: "ali-prod".into(),
-            provider: "aliyun".into(),
-            access_key_id: "AK".into(),
-            regions: vec!["cn-hangzhou".into()],
-            created_at: now,
-            updated_at: now,
-        }];
-        let cloud_instances = vec![CloudInstance {
-            provider: "aliyun".into(),
-            account_id: "acc-1".into(),
-            instance_id: "i-1".into(),
-            name: "web-1".into(),
-            region: "cn-hangzhou".into(),
-            zone: Some("cn-hangzhou-h".into()),
-            instance_type: Some("ecs.t6".into()),
-            status: "Running".into(),
-            public_ip: Some("47.1.2.3".into()),
-            private_ip: Some("10.0.0.5".into()),
-            os_name: None,
-            tags: BTreeMap::new(),
-            fetched_at: now,
-        }];
-        let hosts = vec![host("h1", "web-host", "10.0.0.5"), host("h2", "db-host", "10.0.0.9")];
-        let registries = vec![RegistrySource {
-            id: "reg-1".into(),
-            name: "nacos-dev".into(),
-            provider: "nacos".into(),
-            server_url: "http://127.0.0.1:8848".into(),
-            namespace: "dev".into(),
-            group: "DEFAULT_GROUP".into(),
-            username: None,
-            created_at: now,
-            updated_at: now,
-        }];
-        let service_instances = vec![
-            ServiceInstance {
-                registry_id: "reg-1".into(),
-                namespace: "dev".into(),
-                group: "DEFAULT_GROUP".into(),
-                service: "order-service".into(),
-                ip: "10.0.0.5".into(),
-                port: 8080,
-                healthy: true,
-                enabled: true,
-                weight: Some(1.0),
-                cluster: "DEFAULT".into(),
-                metadata: BTreeMap::new(),
-                fetched_at: now,
-            },
-            ServiceInstance {
-                registry_id: "reg-1".into(),
-                namespace: "dev".into(),
-                group: "DEFAULT_GROUP".into(),
-                service: "order-service".into(),
-                ip: "10.0.0.9".into(),
-                port: 8080,
-                healthy: false,
-                enabled: true,
-                weight: None,
-                cluster: "DEFAULT".into(),
-                metadata: BTreeMap::new(),
-                fetched_at: now,
-            },
-        ];
-        let graph = build_topology_graph(
-            &accounts,
-            &cloud_instances,
-            &[],
-            &hosts,
-            &registries,
-            &service_instances,
-        );
-
-        let count_kind = |kind: &str| graph.nodes.iter().filter(|n| n.kind == kind).count();
-        // cloud_account is no longer a node
-        assert_eq!(count_kind("cloud_account"), 0);
-        assert_eq!(count_kind("cloud_instance"), 1);
-        assert_eq!(count_kind("host"), 2);
-        assert_eq!(count_kind("registry"), 1);
-        assert_eq!(count_kind("service"), 1);
-        assert_eq!(count_kind("service_instance"), 2);
-        assert_eq!(graph.nodes.len(), 7);
-
-        let edge = |kind: &str| graph.edges.iter().filter(|e| e.kind == kind).count();
-        assert_eq!(edge("belongs_to"), 0);
-        assert_eq!(edge("hosted_on"), 1);
-        assert_eq!(edge("registered_in"), 1);
-        assert_eq!(edge("instance_of"), 2);
-        assert_eq!(edge("runs_on"), 2);
-        assert_eq!(graph.edges.len(), 6);
-
-        let hosted = graph.edges.iter().find(|e| e.kind == "hosted_on").unwrap();
-        assert_eq!(hosted.target, "host:h1");
-        assert_eq!(hosted.label.as_deref(), Some("private_ip"));
-        let instance = graph.nodes.iter().find(|n| n.kind == "cloud_instance").unwrap();
-        assert_eq!(instance.meta.get("account_id").map(String::as_str), Some("acc-1"));
-        assert_eq!(instance.meta.get("account_name").map(String::as_str), Some("ali-prod"));
-    }
-
-    #[test]
-    fn builds_product_resource_nodes_and_edges() {
-        let now = Utc::now();
-        let accounts = vec![CloudAccount {
-            id: "acc-1".into(),
-            name: "huawei-main".into(),
-            provider: "huawei".into(),
-            access_key_id: "AK".into(),
-            regions: vec!["cn-north-4".into()],
-            created_at: now,
-            updated_at: now,
-        }];
-        let instances = vec![CloudInstance {
-            provider: "huawei".into(),
-            account_id: "acc-1".into(),
-            instance_id: "ecs-1".into(),
-            name: "prod-1".into(),
-            region: "cn-north-4".into(),
-            zone: None,
-            instance_type: None,
-            status: "ACTIVE".into(),
-            public_ip: Some("1.2.3.4".into()),
-            private_ip: Some("10.0.0.10".into()),
-            os_name: None,
-            tags: BTreeMap::new(),
-            fetched_at: now,
-        }];
-        let mk = |rtype: &str, id: &str, data: Value| CloudResource {
-            provider: "huawei".into(),
-            account_id: "acc-1".into(),
-            resource_type: rtype.into(),
-            resource_id: id.into(),
-            name: format!("{rtype}-{id}"),
-            region: "cn-north-4".into(),
-            status: Some("ACTIVE".into()),
-            data,
-            fetched_at: now,
-        };
-        let resources = vec![
-            mk(
-                "evs",
-                "disk-1",
-                serde_json::json!({
-                    "attachments": [{"server_id": "ecs-1", "device": "/dev/vda"}],
-                    "metadata": {"__system__cmkid": "key-1"},
-                    "size": 40,
-                    "volume_type": "SSD"
-                }),
-            ),
-            mk("kms_key", "key-1", serde_json::json!({"key_alias": "alias-1", "key_spec": "AES_256"})),
-            mk(
-                "eip",
-                "eip-1",
-                serde_json::json!({"public_ip_address": "1.2.3.4", "port_id": "vip-port-1", "bandwidth_id": "bw-1"}),
-            ),
-            mk("bandwidth", "bw-1", serde_json::json!({"size": 100})),
-            mk(
-                "elb",
-                "lb-1",
-                serde_json::json!({"vip_port_id": "vip-port-1", "vpc_id": "vpc-1", "vip_subnet_cidr_id": "sub-1", "vip_address": "1.2.3.4"}),
-            ),
-            mk(
-                "listener",
-                "ls-1",
-                serde_json::json!({"protocol": "HTTPS", "protocol_port": 443, "loadbalancers": [{"id": "lb-1"}], "default_tls_container_ref": "cert-1"}),
-            ),
-            mk("certificate", "cert-1", serde_json::json!({"domain": "example.com"})),
-            mk("security_group", "sg-1", serde_json::json!({"name": "sg-1"})),
-            mk("vpc", "vpc-1", serde_json::json!({"cidr": "192.168.0.0/16"})),
-            mk("subnet", "sub-1", serde_json::json!({"cidr": "192.168.1.0/24", "vpc_id": "vpc-1"})),
-            mk("dcs", "dcs-1", serde_json::json!({"engine": "Redis", "vpc_id": "vpc-1", "subnet_id": "sub-1", "security_group_id": "sg-1"})),
-            mk("dcs_node", "dcs-1:n1", serde_json::json!({"instance_id": "dcs-1", "node_ip": "10.0.0.20", "node_port": "6379"})),
-            mk("rds", "rds-1", serde_json::json!({"datastore": {"type": "MySQL", "version": "8.0"}, "vpc_id": "vpc-1", "subnet_id": "sub-1", "security_group_id": "sg-1"})),
-            mk("hss_host", "hss-1", serde_json::json!({"resource_id": "ecs-1", "agent_status": "online", "private_ip": "10.0.0.10"})),
-            mk("smn_topic", "topic-1", serde_json::json!({"topic_urn": "urn:smn:cn-north-4:acc:topic-1"})),
-        ];
-        let graph = build_topology_graph(&accounts, &instances, &resources, &[], &[], &[]);
-        let count_kind = |kind: &str| graph.nodes.iter().filter(|n| n.kind == kind).count();
-        assert_eq!(count_kind("cloud_account"), 0);
-        assert_eq!(count_kind("cloud_instance"), 1);
-        assert_eq!(count_kind("cloud_evs"), 1);
-        assert_eq!(count_kind("cloud_eip"), 1);
-        assert_eq!(count_kind("cloud_elb"), 1);
-        assert_eq!(count_kind("cloud_listener"), 1);
-        assert_eq!(count_kind("cloud_certificate"), 1);
-        assert_eq!(count_kind("cloud_dcs"), 1);
-        assert_eq!(count_kind("cloud_dcs_node"), 1);
-        assert_eq!(count_kind("cloud_rds"), 1);
-        assert_eq!(count_kind("cloud_hss_host"), 1);
-
-        let has_edge = |kind: &str| graph.edges.iter().any(|e| e.kind == kind);
-        assert!(has_edge("attached_to"));
-        assert!(has_edge("encrypted_by"));
-        assert!(has_edge("bound_to"));
-        assert!(has_edge("uses_bandwidth"));
-        assert!(has_edge("has_listener"));
-        assert!(has_edge("uses_cert"));
-        assert!(has_edge("node_of"));
-        assert!(has_edge("protects"));
-        assert!(has_edge("in_vpc"));
-        assert!(has_edge("in_subnet"));
-        assert!(has_edge("uses_security_group"));
-        let eip = graph.nodes.iter().find(|n| n.kind == "cloud_eip").unwrap();
-        assert_eq!(eip.meta.get("account_id").map(String::as_str), Some("acc-1"));
-        assert_eq!(eip.meta.get("account_name").map(String::as_str), Some("huawei-main"));
     }
 }

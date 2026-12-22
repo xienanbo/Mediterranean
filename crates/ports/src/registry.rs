@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use domain::{RegistrySource, ServiceInstance};
+use domain::{RegistryConfig, RegistrySource, ServiceInstance};
 
 use crate::PortError;
 
@@ -7,12 +7,30 @@ use crate::PortError;
 #[async_trait]
 pub trait RegistryProvider: Send + Sync {
     fn provider(&self) -> &'static str;
-    /// Fetch all service instances for the source's namespace/group.
+    /// Fetch all service instances across every namespace and group reachable
+    /// through this registry connection.
     async fn list_instances(
         &self,
         source: &RegistrySource,
         password: Option<&str>,
     ) -> Result<Vec<ServiceInstance>, PortError>;
+    /// Fetch configuration items across all namespaces (Nacos config center).
+    async fn list_configs(
+        &self,
+        _source: &RegistrySource,
+        _password: Option<&str>,
+    ) -> Result<Vec<RegistryConfig>, PortError> {
+        Ok(Vec::new())
+    }
+    /// Verify connectivity and credentials with a lightweight request.
+    async fn test_connection(
+        &self,
+        source: &RegistrySource,
+        password: Option<&str>,
+    ) -> Result<String, PortError> {
+        let instances = self.list_instances(source, password).await?;
+        Ok(format!("连接成功：发现 {} 个服务实例", instances.len()))
+    }
 }
 
 #[async_trait]
@@ -31,4 +49,14 @@ pub trait RegistryStore: Send + Sync {
         &self,
         registry_id: Option<&str>,
     ) -> Result<Vec<ServiceInstance>, PortError>;
+    async fn replace_configs(
+        &self,
+        registry_id: &str,
+        configs: &[RegistryConfig],
+    ) -> Result<(), PortError>;
+    async fn list_configs(
+        &self,
+        registry_id: Option<&str>,
+        namespace: Option<&str>,
+    ) -> Result<Vec<RegistryConfig>, PortError>;
 }

@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use domain::{
-    CloudAccount, CloudCostRecord, CloudInstance, CloudResource, DomainEvent, Host, PROVIDERS,
+    CloudAccount, CloudCostRecord, CloudInstance, CloudInstanceMetrics, CloudResource,
+    DomainEvent, Host, PROVIDERS,
 };
 use ports::{CloudCredentials, CloudProvider};
 use serde::Serialize;
@@ -17,6 +18,37 @@ pub struct NewCloudAccount {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub regions: Vec<String>,
+}
+
+/// Partial update for an existing cloud account. When `secret_access_key` is
+/// `None` the stored secret in the vault is kept unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct CloudAccountUpdate {
+    pub name: Option<String>,
+    pub provider: Option<String>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    pub regions: Option<Vec<String>>,
+}
+
+/// Connection parameters for testing an unsaved/modified cloud account from
+/// a form. When no secret is supplied, the stored secret of `existing_id` is
+/// reused.
+#[derive(Debug, Clone, Default)]
+pub struct TestCloudAccountInput {
+    pub existing_id: Option<String>,
+    pub provider: String,
+    pub access_key_id: String,
+    pub secret_access_key: Option<String>,
+    pub regions: Vec<String>,
+}
+
+fn normalize_regions(regions: Vec<String>) -> Vec<String> {
+    regions
+        .into_iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect()
 }
 
 /// A synced cloud instance plus the host it was automatically linked to.
@@ -120,12 +152,7 @@ impl App {
                 "cloud account name already exists: {name}"
             )));
         }
-        let regions: Vec<String> = input
-            .regions
-            .into_iter()
-            .map(|r| r.trim().to_string())
-            .filter(|r| !r.is_empty())
-            .collect();
+        let regions = normalize_regions(input.regions);
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
         let account = CloudAccount {
@@ -143,6 +170,83 @@ impl App {
         self.cloud_store.save_account(&account).await?;
         self.events.publish(DomainEvent::CloudAccountAdded {
             account_id: id,
+            name: account.name.clone(),
+            provider: account.provider.clone(),
+        });
+        Ok(account)
+    }
+
+    pub async fn update_cloud_account(
+        &self,
+        reference: &str,
+        input: CloudAccountUpdate,
+    ) -> Result<CloudAccount, AppError> {
+        let existing = self.resolve_cloud_account(reference).await?;
+        let name = match input.name {
+            Some(v) => v.trim().to_string(),
+            None => existing.name.clone(),
+        };
+        if name.is_empty() {
+            return Err(AppError::InvalidInput(
+                "cloud account name must not be empty".into(),
+            ));
+        }
+        let provider = match input.provider {
+            Some(v) => v.trim().to_lowercase(),
+            None => existing.provider.clone(),
+        };
+        if !PROVIDERS.contains(&provider.as_str()) {
+            return Err(AppError::InvalidInput(format!(
+                "unsupported provider '{provider}' (expected one of: {})",
+                PROVIDERS.join(", ")
+            )));
+        }
+        let access_key_id = match input.access_key_id {
+            Some(v) => v.trim().to_string(),
+            None => existing.access_key_id.clone(),
+        };
+        if access_key_id.is_empty() {
+            return Err(AppError::InvalidInput(
+                "access_key_id must not be empty".into(),
+            ));
+        }
+        if let Some(secret) = &input.secret_access_key {
+            if secret.is_empty() {
+                return Err(AppError::InvalidInput(
+                    "secret_access_key must not be empty".into(),
+                ));
+            }
+        }
+        if name != existing.name {
+            if let Some(other) = self.cloud_store.find_account_by_name(&name).await? {
+                if other.id != existing.id {
+                    return Err(AppError::InvalidInput(format!(
+                        "cloud account name already exists: {name}"
+                    )));
+                }
+            }
+        }
+        let regions = match input.regions {
+            Some(list) => normalize_regions(list),
+            None => existing.regions.clone(),
+        };
+        let account = CloudAccount {
+            id: existing.id.clone(),
+            name,
+            provider,
+            access_key_id,
+            regions,
+            created_at: existing.created_at,
+            updated_at: Utc::now(),
+        };
+        if let Some(secret) = input.secret_access_key {
+            self.vault
+                .set(&cloud_secret_ref(&account.id), &secret)
+                .await?;
+        }
+        self.cloud_store.save_account(&account).await?;
+        self.events.publish(DomainEvent::CloudAccountUpdated {
+            account_id: account.id.clone(),
             name: account.name.clone(),
             provider: account.provider.clone(),
         });
@@ -182,12 +286,63 @@ impl App {
     pub async fn remove_cloud_account(&self, reference: &str) -> Result<CloudAccount, AppError> {
         let account = self.resolve_cloud_account(reference).await?;
         self.cloud_store.delete_account(&account.id).await?;
+        let _ = self.remove_cloud_hosts_for_account(&account.id).await;
         let _ = self.vault.delete(&cloud_secret_ref(&account.id)).await;
         self.events.publish(DomainEvent::CloudAccountRemoved {
             account_id: account.id.clone(),
             name: account.name.clone(),
         });
         Ok(account)
+    }
+
+    /// Read-only collection of current runtime metrics for all synced cloud
+    /// instances via provider monitoring APIs (e.g. Huawei Cloud Eye).
+    pub(crate) async fn collect_cloud_instance_metrics(
+        &self,
+    ) -> (Vec<CloudInstanceMetrics>, Vec<String>) {
+        let mut metrics = Vec::new();
+        let mut warnings = Vec::new();
+        let accounts = match self.cloud_store.list_accounts().await {
+            Ok(list) => list,
+            Err(err) => {
+                warnings.push(format!("读取云账号失败：{err}"));
+                return (metrics, warnings);
+            }
+        };
+        for account in accounts {
+            let Some(provider) = self.cloud_provider(&account.provider) else {
+                continue;
+            };
+            let creds = match self.load_cloud_credentials(&account).await {
+                Ok(creds) => creds,
+                Err(err) => {
+                    warnings.push(format!("{} 凭据读取失败：{err}", account.name));
+                    continue;
+                }
+            };
+            let instances = match self.cloud_store.list_instances(Some(&account.id)).await {
+                Ok(list) if !list.is_empty() => list,
+                Ok(_) => continue,
+                Err(err) => {
+                    warnings.push(format!("{} 实例读取失败：{err}", account.name));
+                    continue;
+                }
+            };
+            match provider
+                .get_instance_metrics(&creds, &account.regions, &instances)
+                .await
+            {
+                Ok(mut list) => {
+                    for sample in &mut list {
+                        sample.account_id = account.id.clone();
+                        sample.provider = account.provider.clone();
+                    }
+                    metrics.extend(list);
+                }
+                Err(err) => warnings.push(format!("{} 监控指标获取失败：{err}", account.name)),
+            }
+        }
+        (metrics, warnings)
     }
 
     async fn load_cloud_credentials(
@@ -208,6 +363,75 @@ impl App {
             access_key_id: account.access_key_id.clone(),
             secret_access_key: secret,
         })
+    }
+
+    /// Test connectivity/credentials with a lightweight provider request.
+    pub async fn test_cloud_account(&self, reference: &str) -> Result<String, AppError> {
+        let account = self.resolve_cloud_account(reference).await?;
+        let provider = self.cloud_provider(&account.provider).ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "unsupported provider '{}' for account '{}'",
+                account.provider, account.name
+            ))
+        })?;
+        let creds = self.load_cloud_credentials(&account).await?;
+        Ok(provider
+            .test_connection(&creds, &account.regions)
+            .await?)
+    }
+
+    /// Test connection parameters from a form before (or without) saving.
+    /// Reuses the stored secret of `existing_id` when no new secret is given,
+    /// so editing an account does not require re-entering the secret.
+    pub async fn test_cloud_account_draft(
+        &self,
+        input: TestCloudAccountInput,
+    ) -> Result<String, AppError> {
+        let provider_name = input.provider.trim().to_lowercase();
+        if !PROVIDERS.contains(&provider_name.as_str()) {
+            return Err(AppError::InvalidInput(format!(
+                "unsupported provider '{provider_name}' (expected one of: {})",
+                PROVIDERS.join(", ")
+            )));
+        }
+        let provider = self.cloud_provider(&provider_name).ok_or_else(|| {
+            AppError::InvalidInput(format!("unsupported provider '{provider_name}'"))
+        })?;
+        let access_key_id = input.access_key_id.trim().to_string();
+        if access_key_id.is_empty() {
+            return Err(AppError::InvalidInput(
+                "access_key_id must not be empty".into(),
+            ));
+        }
+        let secret_access_key = match input.secret_access_key {
+            Some(secret) if !secret.is_empty() => secret,
+            Some(_) => {
+                return Err(AppError::InvalidInput(
+                    "secret_access_key must not be empty".into(),
+                ));
+            }
+            None => {
+                let existing_ref = input.existing_id.as_deref().ok_or_else(|| {
+                    AppError::InvalidInput("secret_access_key is required".into())
+                })?;
+                let existing = self.resolve_cloud_account(existing_ref).await?;
+                self.vault
+                    .get(&cloud_secret_ref(&existing.id))
+                    .await?
+                    .ok_or_else(|| {
+                        AppError::Vault(format!(
+                            "missing secret access key for cloud account '{}'",
+                            existing.name
+                        ))
+                    })?
+            }
+        };
+        let creds = CloudCredentials {
+            access_key_id,
+            secret_access_key,
+        };
+        let regions = normalize_regions(input.regions);
+        Ok(provider.test_connection(&creds, &regions).await?)
     }
 
     /// Sync one account (when `account_ref` is `Some`) or all accounts.
@@ -264,6 +488,10 @@ impl App {
             .replace_resources(&account.id, &resources)
             .await?;
         let resource_count = resources.len();
+        // Keep the workbench host list in one-to-one sync with cloud ECS.
+        let _ = self
+            .reconcile_cloud_hosts_for_account(account, &instances)
+            .await;
         if !previous.is_empty() {
             let previous_ids: std::collections::BTreeSet<&str> = previous
                 .iter()
@@ -441,6 +669,10 @@ mod tests {
                 secret_ref: "x".into(),
             },
             tags: vec![],
+            managed_by: None,
+            cloud_account_id: None,
+            cloud_provider: None,
+            cloud_instance_id: None,
             created_at: now,
             updated_at: now,
         }

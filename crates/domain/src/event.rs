@@ -47,6 +47,11 @@ pub enum DomainEvent {
         name: String,
         provider: String,
     },
+    CloudAccountUpdated {
+        account_id: String,
+        name: String,
+        provider: String,
+    },
     CloudAccountRemoved {
         account_id: String,
         name: String,
@@ -62,6 +67,11 @@ pub enum DomainEvent {
         total: f64,
     },
     RegistrySourceAdded {
+        source_id: String,
+        name: String,
+        provider: String,
+    },
+    RegistrySourceUpdated {
         source_id: String,
         name: String,
         provider: String,

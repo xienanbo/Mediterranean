@@ -7,6 +7,7 @@
 mod arthas;
 mod files;
 mod logs;
+mod runtime;
 mod system;
 
 use domain::{ModuleInfo, ModuleParam};
@@ -37,6 +38,7 @@ pub fn builtin_modules() -> Vec<ModuleInfo> {
         logs::info(),
         files::info(),
         arthas::info(),
+        runtime::info(),
     ]
 }
 
@@ -76,9 +78,15 @@ impl App {
             "log-view" => logs::run(self, host_ref, session_id, &params).await,
             "files" => files::run(self, host_ref, session_id, &params).await,
             "arthas" => arthas::run(self, host_ref, session_id, &params).await,
+            "runtime-snapshot" => runtime::run(self, host_ref, session_id).await,
             other => Err(AppError::NotFound(format!("module '{other}'"))),
         }
     }
+}
+
+/// Command text used by the architecture runtime collector to pre-check policy.
+pub(crate) fn runtime_snapshot_script() -> &'static str {
+    runtime::SCRIPT
 }
 
 /// Quote a value as a single POSIX shell word.

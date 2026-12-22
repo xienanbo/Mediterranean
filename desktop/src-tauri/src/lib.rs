@@ -3,14 +3,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use application::{
-    AlertTriggerResult, CloudInstanceWithLink, CloudSyncResult, HostUpdate, ImportSummary,
-    NewAlertRule, NewChannel, NewCloudAccount, NewHost, NewRegistrySource, RegistrySyncResult,
-    ServiceInstanceWithLink, ServiceSummary, TestHostInput,
+    AlertTriggerResult, CloudAccountUpdate, CloudInstanceWithLink, CloudSyncResult, HostUpdate,
+    ImportSummary, NewAlertRule, NewChannel, NewCloudAccount, NewHost, NewRegistrySource,
+    RegistrySourceUpdate, RegistrySyncResult, ServiceInstanceWithLink, ServiceSummary,
+    TestCloudAccountInput, TestHostInput, TestRegistrySourceInput,
 };
 use async_trait::async_trait;
 use domain::{
-    AlertRecord, AlertRule, CloudAccount, CloudCostRecord, CloudResource, Host, KnownHost,
-    ModuleInfo, NotificationChannel, PolicyRule, RegistrySource, TopologyGraph,
+    AlertRecord, AlertRule, ArchitectureRuntime, CloudAccount, CloudCostRecord, CloudResource,
+    Host, KnownHost, ModuleInfo, NotificationChannel, PolicyRule, RegistryConfig, RegistrySource,
+    TopologyGraph,
 };
 use ports::{
     ConfirmOutcome, ConfirmRequest, Confirmer, HostKeyApprover, PortError, ShellInput, ShellOutput,
@@ -297,6 +299,32 @@ async fn add_cloud_account(
 }
 
 #[tauri::command]
+async fn update_cloud_account(
+    state: State<'_, DesktopState>,
+    account_ref: String,
+    name: Option<String>,
+    provider: Option<String>,
+    access_key_id: Option<String>,
+    secret_access_key: Option<String>,
+    regions: Option<Vec<String>>,
+) -> Result<CloudAccount, String> {
+    state
+        .app
+        .update_cloud_account(
+            &account_ref,
+            CloudAccountUpdate {
+                name,
+                provider,
+                access_key_id,
+                secret_access_key,
+                regions,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn remove_cloud_account(
     state: State<'_, DesktopState>,
     account_ref: String,
@@ -304,6 +332,40 @@ async fn remove_cloud_account(
     state
         .app
         .remove_cloud_account(&account_ref)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_cloud_account(
+    state: State<'_, DesktopState>,
+    account_ref: String,
+) -> Result<String, String> {
+    state
+        .app
+        .test_cloud_account(&account_ref)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_cloud_account_draft(
+    state: State<'_, DesktopState>,
+    existing_id: Option<String>,
+    provider: String,
+    access_key_id: String,
+    secret_access_key: Option<String>,
+    regions: Vec<String>,
+) -> Result<String, String> {
+    state
+        .app
+        .test_cloud_account_draft(TestCloudAccountInput {
+            existing_id,
+            provider,
+            access_key_id,
+            secret_access_key,
+            regions,
+        })
         .await
         .map_err(|e| e.to_string())
 }
@@ -364,8 +426,6 @@ async fn add_registry_source(
     name: String,
     provider: String,
     server_url: String,
-    namespace: String,
-    group: Option<String>,
     username: Option<String>,
     password: Option<String>,
 ) -> Result<RegistrySource, String> {
@@ -375,11 +435,35 @@ async fn add_registry_source(
             name,
             provider,
             server_url,
-            namespace,
-            group,
             username,
             password,
         })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_registry_source(
+    state: State<'_, DesktopState>,
+    source_ref: String,
+    name: Option<String>,
+    provider: Option<String>,
+    server_url: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<RegistrySource, String> {
+    state
+        .app
+        .update_registry_source(
+            &source_ref,
+            RegistrySourceUpdate {
+                name,
+                provider,
+                server_url,
+                username,
+                password,
+            },
+        )
         .await
         .map_err(|e| e.to_string())
 }
@@ -392,6 +476,40 @@ async fn remove_registry_source(
     state
         .app
         .remove_registry_source(&source_ref)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_registry_source(
+    state: State<'_, DesktopState>,
+    source_ref: String,
+) -> Result<String, String> {
+    state
+        .app
+        .test_registry_source(&source_ref)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_registry_source_draft(
+    state: State<'_, DesktopState>,
+    existing_id: Option<String>,
+    provider: String,
+    server_url: String,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<String, String> {
+    state
+        .app
+        .test_registry_source_draft(TestRegistrySourceInput {
+            existing_id,
+            provider,
+            server_url,
+            username,
+            password,
+        })
         .await
         .map_err(|e| e.to_string())
 }
@@ -433,12 +551,36 @@ async fn list_registry_services(
 }
 
 #[tauri::command]
+async fn list_registry_configs(
+    state: State<'_, DesktopState>,
+    source_ref: Option<String>,
+    namespace: Option<String>,
+) -> Result<Vec<RegistryConfig>, String> {
+    state
+        .app
+        .list_registry_configs(source_ref.as_deref(), namespace.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_architecture_graph(
     state: State<'_, DesktopState>,
 ) -> Result<TopologyGraph, String> {
     state
         .app
         .get_architecture_graph()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_architecture_runtime(
+    state: State<'_, DesktopState>,
+) -> Result<ArchitectureRuntime, String> {
+    state
+        .app
+        .get_architecture_runtime()
         .await
         .map_err(|e| e.to_string())
 }
@@ -789,18 +931,26 @@ pub fn run() {
             run_module,
             list_cloud_accounts,
             add_cloud_account,
+            update_cloud_account,
             remove_cloud_account,
+            test_cloud_account,
+            test_cloud_account_draft,
             sync_cloud,
             list_cloud_instances,
             list_cloud_resources,
             get_cloud_cost,
             list_registry_sources,
             add_registry_source,
+            update_registry_source,
             remove_registry_source,
+            test_registry_source,
+            test_registry_source_draft,
             sync_registry,
             list_registry_instances,
             list_registry_services,
+            list_registry_configs,
             get_architecture_graph,
+            get_architecture_runtime,
             list_notification_channels,
             add_notification_channel,
             remove_notification_channel,

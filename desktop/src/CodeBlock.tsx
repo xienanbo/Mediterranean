@@ -325,23 +325,137 @@ export function formatTerminalTranscript(
   return out;
 }
 
+
+function highlightConfig(
+  code: string,
+  language: string,
+  push: (text: string, cls: string) => void,
+): void {
+  const lang = (language || "text").toLowerCase();
+  if (lang === "json") {
+    let i = 0;
+    while (i < code.length) {
+      const ch = code[i];
+      if (ch === '"') {
+        let j = i + 1;
+        while (j < code.length && code[j] !== '"') {
+          if (code[j] === "\\") j += 1;
+          j += 1;
+        }
+        if (j < code.length) j += 1;
+        let k = j;
+        while (k < code.length && /\s/.test(code[k])) k += 1;
+        const isKey = code[k] === ":";
+        push(code.slice(i, j), isKey ? "text-sky-300" : "text-amber-300");
+        i = j;
+        continue;
+      }
+      if (/[0-9-]/.test(ch) && (i === 0 || /[\s[,:]/.test(code[i - 1]))) {
+        const match = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(code.slice(i));
+        if (match) {
+          push(match[0], "text-orange-300");
+          i += match[0].length;
+          continue;
+        }
+      }
+      const word = /^(true|false|null)\b/.exec(code.slice(i));
+      if (word) {
+        push(word[0], "text-fuchsia-300");
+        i += word[0].length;
+        continue;
+      }
+      push(ch, "text-slate-500");
+      i += 1;
+    }
+    return;
+  }
+  const lines = code.split("\n");
+  lines.forEach((line, lineIndex) => {
+    if (lineIndex > 0) push("\n", "");
+    const trimmed = line.trim();
+    if (!trimmed) {
+      push(line, "");
+      return;
+    }
+    if (trimmed.startsWith("#") || trimmed.startsWith("!")) {
+      push(line, "italic text-slate-500");
+      return;
+    }
+    if (lang === "yaml" || lang === "yml") {
+      const match = /^(\s*(?:-\s+)?)([^:#][^:]*?):(.*)$/.exec(line);
+      if (match) {
+        push(match[1], "text-slate-500");
+        push(match[2], "text-sky-300");
+        push(":", "text-slate-500");
+        const rest = match[3];
+        if (rest.trim().startsWith("#")) {
+          push(rest, "italic text-slate-500");
+        } else {
+          push(rest, "text-amber-200");
+        }
+        return;
+      }
+    }
+    if (lang === "properties" || lang === "ini" || lang === "conf") {
+      const match = /^(\s*)([^=:#!][^=:]*?)([=:])(.*)$/.exec(line);
+      if (match) {
+        push(match[1], "text-slate-500");
+        push(match[2], "text-sky-300");
+        push(match[3], "text-slate-500");
+        push(match[4], "text-amber-200");
+        return;
+      }
+    }
+    if (lang === "xml" || lang === "html") {
+      const parts = line.split(/(<[^>]+>)/g);
+      for (const part of parts) {
+        if (part.startsWith("<") && part.endsWith(">")) {
+          push(part, "text-sky-300");
+        } else {
+          push(part, "text-amber-200");
+        }
+      }
+      return;
+    }
+    push(line, "text-slate-200");
+  });
+}
+
 export default function CodeBlock({
   code,
   mode = "ansi",
+  language = "text",
   wrap = true,
   maxHeightClass = "",
   className = "",
 }: {
   code: string;
-  mode?: "ansi" | "shell";
+  mode?: "ansi" | "shell" | "config";
+  language?: string;
   wrap?: boolean;
   maxHeightClass?: string;
   className?: string;
 }) {
-  const content = useMemo(
-    () => (mode === "shell" ? highlightShell(code) : renderAnsi(code)),
-    [code, mode],
-  );
+  const content = useMemo(() => {
+    if (mode === "shell") return highlightShell(code);
+    if (mode === "config") {
+      const nodes: React.ReactNode[] = [];
+      let key = 0;
+      highlightConfig(code, language, (text, cls) => {
+        nodes.push(
+          cls ? (
+            <span key={key++} className={cls}>
+              {text}
+            </span>
+          ) : (
+            text
+          ),
+        );
+      });
+      return nodes;
+    }
+    return renderAnsi(code);
+  }, [code, mode, language]);
   return (
     <pre
       className={`overflow-auto rounded border border-ink-700 bg-ink-950 p-2.5 font-mono text-[11px] leading-relaxed ${

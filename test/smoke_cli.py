@@ -466,6 +466,11 @@ def main():
             "--name", "bad", "--provider", "oracle", "--access-key-id", "a", "--secret-access-key", "b",
         )
         expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad provider: {body}")
+        rc, body = run(
+            binary, "cloud", "account", "test",
+            "--provider", "oracle", "--access-key-id", "a", "--secret-access-key", "b",
+        )
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"cloud test bad provider: {body}")
 
         # seed instances directly (sync requires real cloud credentials)
         con = sqlite3.connect(DATA / "mediterranean.db")
@@ -488,7 +493,37 @@ def main():
         mock_hosts = {"mock", "keymock"}
         expect(by_id["i-pub"]["linked_host_name"] in mock_hosts and by_id["i-pub"]["link_reason"] == "public_ip", by_id["i-pub"])
         expect(by_id["i-priv"]["linked_host_name"] in mock_hosts and by_id["i-priv"]["link_reason"] == "private_ip", by_id["i-priv"])
-        expect(by_id["i-orphan"]["linked_host_name"] is None, by_id["i-orphan"])
+        # cloud sync auto-creates a workbench host for every instance (one-to-one)
+        expect(by_id["i-orphan"]["linked_host_name"] == "orphan-inst" and by_id["i-orphan"]["link_reason"] == "public_ip", by_id["i-orphan"])
+        rc, body = run(binary, "host", "list")
+        hosts_now = {h["name"]: h for h in body["data"]["hosts"]}
+        for auto_name in ("pub-inst", "priv-inst", "orphan-inst"):
+            expect(auto_name in hosts_now, f"auto host missing: {auto_name}")
+            expect(hosts_now[auto_name].get("managed_by") == "cloud", hosts_now.get(auto_name))
+            expect(hosts_now[auto_name]["auth"]["type"] == "none", hosts_now.get(auto_name))
+        rc, body = run(binary, "host", "remove", "orphan-inst")
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"managed host delete blocked: {body}")
+
+        rc, body = run(
+            binary, "cloud", "account", "edit", "test-ali",
+            "--name", "test-ali-renamed", "--access-key-id", "AKID-SMOKE-2",
+            "--regions", "cn-hangzhou,cn-shanghai",
+        )
+        expect(rc == 0 and body["ok"], f"cloud account edit: {rc} {body}")
+        expect(
+            body["data"]["name"] == "test-ali-renamed"
+            and body["data"]["access_key_id"] == "AKID-SMOKE-2"
+            and body["data"]["regions"] == ["cn-hangzhou", "cn-shanghai"],
+            f"cloud edit result: {body}",
+        )
+        expect("SUPER-SECRET-SMOKE" not in json.dumps(body), "secret leaked in edit response")
+        rc, body = run(binary, "vault", "list")
+        expect(f"cloud:{cloud_account['id']}:secret" in body["data"]["keys"], "cloud secret kept after edit")
+        rc, body = run(
+            binary, "cloud", "account", "edit", "test-ali-renamed",
+            "--name", "test-ali", "--access-key-id", "AKID-SMOKE", "--regions", "cn-hangzhou",
+        )
+        expect(rc == 0 and body["ok"], f"cloud account restore: {body}")
 
         rc, body = run(binary, "cloud", "cost", "--account", "test-ali", "--period", "2026-13")
         expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad period: {body}")
@@ -498,6 +533,9 @@ def main():
         expect(rc == 0 and body["ok"], f"cloud account remove: {body}")
         rc, body = run(binary, "cloud", "instances")
         expect(rc == 0 and body["data"]["instances"] == [], "instances removed with account")
+        rc, body = run(binary, "host", "list")
+        remaining_names = {h["name"] for h in body["data"]["hosts"]}
+        expect(not ({"pub-inst", "priv-inst", "orphan-inst"} & remaining_names), f"auto hosts removed with account: {remaining_names}")
         rc, body = run(binary, "vault", "list")
         expect(f"cloud:{cloud_account['id']}:secret" not in body["data"]["keys"], "cloud secret removed")
 
@@ -508,23 +546,44 @@ def main():
             "--name", "nacos-test",
             "--provider", "nacos",
             "--server-url", "http://127.0.0.1:8848/nacos/",
-            "--namespace", "dev",
-            "--group", "DEFAULT_GROUP",
             "--username", "nacos",
             "--password", "NacosPass123",
         )
         expect(rc == 0 and body["ok"], f"registry source add: {rc} {body}")
         reg = body["data"]
         expect(reg["server_url"] == "http://127.0.0.1:8848", f"url normalized: {reg}")
-        expect(reg["namespace"] == "dev" and reg["username"] == "nacos", reg)
+        expect("namespace" not in reg and "group" not in reg, f"source is a pure connection: {reg}")
+        expect(reg["username"] == "nacos", reg)
         expect("NacosPass123" not in json.dumps(body), "registry password leaked")
         rc, body = run(binary, "vault", "list")
         expect(f"registry:{reg['id']}:password" in body["data"]["keys"], "registry password in vault")
+        # edit registry source: rename + url, password omitted keeps vault entry
+        rc, body = run(
+            binary, "registry", "source", "edit", "nacos-test",
+            "--name", "nacos-test-renamed",
+            "--server-url", "http://127.0.0.1:8849/nacos",
+        )
+        expect(rc == 0 and body["ok"], f"registry source edit: {rc} {body}")
+        expect(
+            body["data"]["name"] == "nacos-test-renamed"
+            and body["data"]["server_url"] == "http://127.0.0.1:8849"
+            and body["data"]["username"] == "nacos",
+            f"registry edit result: {body}",
+        )
+        rc, body = run(
+            binary, "registry", "source", "edit", "nacos-test-renamed",
+            "--server-url", "http://127.0.0.1:8848",
+        )
+        expect(rc == 0 and body["ok"], f"registry source restore url: {body}")
         rc, body = run(
             binary, "registry", "source", "add",
             "--name", "bad-url", "--provider", "nacos", "--server-url", "127.0.0.1:8848",
         )
         expect(rc == 2 and body["error"]["code"] == "invalid_input", f"bad url: {body}")
+        rc, body = run(
+            binary, "registry", "source", "test", "--server-url", "127.0.0.1:8848",
+        )
+        expect(rc == 2 and body["error"]["code"] == "invalid_input", f"registry test bad url: {body}")
         rc, body = run(
             binary, "registry", "source", "add",
             "--name", "no-pass", "--provider", "nacos",
@@ -543,19 +602,29 @@ def main():
             "INSERT OR REPLACE INTO registry_service_instances (registry_id, namespace, group_name, service, ip, port, healthy, enabled, weight, cluster, metadata_json, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             reg_rows,
         )
+        con.execute(
+            "INSERT OR REPLACE INTO registry_configs (registry_id, namespace, group_name, data_id, config_type, app_name, description, content, md5, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (reg["id"], "dev", "DEFAULT_GROUP", "order-service.yaml", "yaml", "order", "order config", "server:\n  port: 8080\n", "md5-1", now_iso),
+        )
         con.commit()
         con.close()
 
-        rc, body = run(binary, "registry", "services", "--source", "nacos-test")
+        rc, body = run(binary, "registry", "services", "--source", "nacos-test-renamed")
         expect(rc == 0 and len(body["data"]["services"]) == 2, f"registry services: {body}")
         order_svc = [x for x in body["data"]["services"] if x["service"] == "order-service"][0]
         expect(order_svc["instance_count"] == 2 and order_svc["healthy_count"] == 1, order_svc)
-        rc, body = run(binary, "registry", "instances", "--source", "nacos-test")
+        rc, body = run(binary, "registry", "instances", "--source", "nacos-test-renamed")
         expect(rc == 0 and len(body["data"]["instances"]) == 3, f"registry instances: {body}")
         linked = [x for x in body["data"]["instances"] if x["ip"] == "127.0.0.1"][0]
         expect(linked["linked_host_name"] in mock_hosts and linked["link_reason"] == "ip", linked)
         unlinked = [x for x in body["data"]["instances"] if x["ip"] == "10.0.0.77"][0]
         expect(unlinked["linked_host_name"] is None, unlinked)
+        rc, body = run(binary, "registry", "configs", "--source", "nacos-test-renamed")
+        expect(rc == 0 and len(body["data"]["configs"]) == 1, f"registry configs: {body}")
+        cfg = body["data"]["configs"][0]
+        expect(cfg["data_id"] == "order-service.yaml" and "port: 8080" in cfg["content"], cfg)
+        rc, body = run(binary, "registry", "configs", "--source", "nacos-test-renamed", "--namespace", "prod")
+        expect(rc == 0 and body["data"]["configs"] == [], f"registry configs namespace filter: {body}")
         rc, body = run(binary, "registry", "sync", "--source", "no-such-source")
         expect(rc == 1 and body["error"]["code"] == "not_found", f"sync unknown registry: {body}")
 
@@ -590,6 +659,8 @@ def main():
         expect(kinds.get("host", 0) >= 1, kinds)
         expect(kinds.get("registry", 0) == 1 and kinds.get("service", 0) == 2, kinds)
         expect(kinds.get("service_instance", 0) == 3, kinds)
+        reg_node = next(n for n in graph["nodes"] if n["kind"] == "registry")
+        expect(reg_node["meta"].get("config_count") == "1", reg_node)
         edge_kinds = {}
         for edge in graph["edges"]:
             edge_kinds[edge["kind"]] = edge_kinds.get(edge["kind"], 0) + 1
@@ -598,12 +669,14 @@ def main():
         expect(edge_kinds.get("instance_of", 0) == 3, edge_kinds)
         expect(edge_kinds.get("runs_on", 0) == 1, edge_kinds)
 
-        rc, body = run(binary, "registry", "source", "remove", "nacos-test")
+        rc, body = run(binary, "registry", "source", "remove", "nacos-test-renamed")
         expect(rc == 0 and body["ok"], f"registry remove: {body}")
         rc, body = run(binary, "vault", "list")
         expect(f"registry:{reg['id']}:password" not in body["data"]["keys"], "registry secret removed")
         rc, body = run(binary, "registry", "instances")
         expect(rc == 0 and body["data"]["instances"] == [], "registry instances removed")
+        rc, body = run(binary, "registry", "configs")
+        expect(rc == 0 and body["data"]["configs"] == [], "registry configs removed")
         rc, body = run(binary, "cloud", "account", "remove", "arch-cloud")
         expect(rc == 0 and body["ok"], "remove arch cloud account")
 
