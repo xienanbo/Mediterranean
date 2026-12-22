@@ -8,17 +8,26 @@
  * - pure notification when `actions` is omitted, interactive when provided
  * - `key` enables in-place updates (dedupe) and "本次使用不再提示" session mute
  * - `summary` is shown in the popup bubble, `content` is the full body
+ * - messages are persisted in SQLite (`messages` table); historical messages
+ *   keep their action labels as inert `staleActions` after an app restart
  */
 
 export type MessageLevel = "info" | "success" | "warning" | "error";
 
-export interface MessageAction {
+export type MessageActionTone = "default" | "primary" | "danger";
+
+export type MessageFilter = "all" | "unread" | "interactive";
+
+/** Serializable action metadata (persisted with the message). */
+export interface MessageActionMeta {
   id?: string;
   label: string;
-  tone?: "default" | "primary" | "danger";
-  onClick: () => void | Promise<void>;
-  /** Remove the message from the center after the action completes. */
+  tone?: MessageActionTone;
   dismiss?: boolean;
+}
+
+export interface MessageAction extends MessageActionMeta {
+  onClick: () => void | Promise<void>;
 }
 
 export interface AppMessage {
@@ -33,6 +42,10 @@ export interface AppMessage {
   createdAt: number;
   read: boolean;
   actions?: MessageAction[];
+  /** Action labels restored from persistence; shown disabled after restart. */
+  staleActions?: MessageActionMeta[];
+  /** True when the message was created as interactive (persisted flag). */
+  interactive?: boolean;
   muteable?: boolean;
 }
 
@@ -49,4 +62,27 @@ export interface NotifyInput {
   /** Force bubble behavior; default follows level (errors/interactive stay). */
   autoDismissMs?: number;
   toast?: boolean;
+}
+
+export interface MessageCounts {
+  total: number;
+  unread: number;
+  interactive: number;
+}
+
+export function isInteractiveMessage(message: AppMessage): boolean {
+  return (
+    (message.actions?.length ?? 0) > 0 ||
+    (message.staleActions?.length ?? 0) > 0 ||
+    message.interactive === true
+  );
+}
+
+export function actionMeta(action: MessageAction): MessageActionMeta {
+  return {
+    id: action.id,
+    label: action.label,
+    tone: action.tone,
+    dismiss: action.dismiss,
+  };
 }

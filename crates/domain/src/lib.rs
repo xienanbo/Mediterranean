@@ -6,6 +6,7 @@ pub mod cloud;
 pub mod event;
 pub mod host;
 pub mod known_host;
+pub mod message;
 pub mod module;
 pub mod policy;
 pub mod registry;
@@ -19,6 +20,7 @@ pub use cloud::{
 pub use event::DomainEvent;
 pub use host::{AuthMethod, Host};
 pub use known_host::KnownHost;
+pub use message::{MessageActionMeta, MessageCounts, MessageFilter, MessageLevel, MessagePage, MessageRecord};
 pub use module::{ModuleInfo, ModuleParam};
 pub use policy::{PolicyCheckInput, PolicyDecision, PolicyEffect, PolicyRule};
 pub use registry::{REGISTRY_PROVIDERS, RegistryConfig, RegistrySource, ServiceInstance};

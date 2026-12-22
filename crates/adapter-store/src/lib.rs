@@ -8,10 +8,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use domain::{
     AlertDelivery, AlertRecord, AlertRule, AuthMethod, CloudAccount, CloudCostItem,
-    CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost, NotificationChannel,
+    CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost, MessageActionMeta,
+    MessageCounts, MessageFilter, MessageLevel, MessageRecord, NotificationChannel,
     RegistryConfig, RegistrySource, ServiceInstance,
 };
-use ports::{AlertStore, CloudStore, HostRepository, KnownHostsStore, PortError, RegistryStore};
+use ports::{
+    AlertStore, CloudStore, HostRepository, KnownHostsStore, MessageStore, PortError, RegistryStore,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
@@ -279,6 +282,38 @@ impl SqliteStore {
         .execute(&pool)
         .await
         .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                dedup_key TEXT,
+                level TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                content TEXT NOT NULL,
+                page TEXT NOT NULL,
+                page_id TEXT,
+                created_at INTEGER NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                muteable INTEGER NOT NULL DEFAULT 1,
+                interactive INTEGER NOT NULL DEFAULT 0,
+                actions_json TEXT NOT NULL DEFAULT '[]'
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_messages_created
+             ON messages(created_at DESC, id DESC)",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_messages_key ON messages(dedup_key)")
+            .execute(&pool)
+            .await
+            .map_err(storage_err)?;
 
         Ok(Self { pool })
     }
@@ -1328,5 +1363,298 @@ impl AlertStore for SqliteStore {
         .await
         .map_err(storage_err)?;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Message center persistence
+// ---------------------------------------------------------------------------
+
+fn row_to_message(row: &sqlx::sqlite::SqliteRow) -> Result<MessageRecord, PortError> {
+    let level_raw: String = row.try_get("level").map_err(storage_err)?;
+    let actions_raw: String = row.try_get("actions_json").map_err(storage_err)?;
+    let actions: Vec<MessageActionMeta> = serde_json::from_str(&actions_raw)
+        .map_err(|e| PortError::Storage(format!("decode message actions: {e}")))?;
+    Ok(MessageRecord {
+        id: row.try_get("id").map_err(storage_err)?,
+        key: row.try_get("dedup_key").map_err(storage_err)?,
+        level: MessageLevel::parse(&level_raw),
+        title: row.try_get("title").map_err(storage_err)?,
+        summary: row.try_get("summary").map_err(storage_err)?,
+        content: row.try_get("content").map_err(storage_err)?,
+        page: row.try_get("page").map_err(storage_err)?,
+        page_id: row.try_get("page_id").map_err(storage_err)?,
+        created_at: row.try_get("created_at").map_err(storage_err)?,
+        read: row.try_get::<i64, _>("is_read").map_err(storage_err)? != 0,
+        muteable: row.try_get::<i64, _>("muteable").map_err(storage_err)? != 0,
+        interactive: row.try_get::<i64, _>("interactive").map_err(storage_err)? != 0,
+        actions,
+    })
+}
+
+fn message_filter_clause(filter: MessageFilter) -> &'static str {
+    match filter {
+        MessageFilter::All => "",
+        MessageFilter::Unread => " WHERE is_read = 0",
+        MessageFilter::Interactive => " WHERE interactive = 1",
+    }
+}
+
+#[async_trait]
+impl MessageStore for SqliteStore {
+    async fn upsert_message(&self, message: &MessageRecord) -> Result<(), PortError> {
+        let actions_json = serde_json::to_string(&message.actions)
+            .map_err(|e| PortError::Storage(format!("encode message actions: {e}")))?;
+        sqlx::query(
+            "INSERT INTO messages (
+                id, dedup_key, level, title, summary, content, page, page_id,
+                created_at, is_read, muteable, interactive, actions_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                dedup_key = excluded.dedup_key,
+                level = excluded.level,
+                title = excluded.title,
+                summary = excluded.summary,
+                content = excluded.content,
+                page = excluded.page,
+                page_id = excluded.page_id,
+                created_at = excluded.created_at,
+                is_read = excluded.is_read,
+                muteable = excluded.muteable,
+                interactive = excluded.interactive,
+                actions_json = excluded.actions_json",
+        )
+        .bind(&message.id)
+        .bind(&message.key)
+        .bind(message.level.as_str())
+        .bind(&message.title)
+        .bind(&message.summary)
+        .bind(&message.content)
+        .bind(&message.page)
+        .bind(&message.page_id)
+        .bind(message.created_at)
+        .bind(i64::from(message.read))
+        .bind(i64::from(message.muteable))
+        .bind(i64::from(message.interactive))
+        .bind(&actions_json)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn get_message(&self, id: &str) -> Result<Option<MessageRecord>, PortError> {
+        let row = sqlx::query("SELECT * FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_message).transpose()
+    }
+
+    async fn set_message_read(&self, id: &str, read: bool) -> Result<bool, PortError> {
+        let result = sqlx::query("UPDATE messages SET is_read = ? WHERE id = ?")
+            .bind(i64::from(read))
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn mark_all_messages_read(&self) -> Result<u64, PortError> {
+        let result = sqlx::query("UPDATE messages SET is_read = 1 WHERE is_read = 0")
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected())
+    }
+
+    async fn mark_messages_by_key_read(&self, key: &str) -> Result<u64, PortError> {
+        let result = sqlx::query("UPDATE messages SET is_read = 1 WHERE dedup_key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected())
+    }
+
+    async fn delete_message(&self, id: &str) -> Result<bool, PortError> {
+        let result = sqlx::query("DELETE FROM messages WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn clear_read_messages(&self) -> Result<u64, PortError> {
+        let result = sqlx::query("DELETE FROM messages WHERE is_read = 1")
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected())
+    }
+
+    async fn count_messages(&self, filter: MessageFilter) -> Result<u64, PortError> {
+        let sql = format!("SELECT COUNT(*) AS c FROM messages{}", message_filter_clause(filter));
+        let row = sqlx::query(&sql)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        let count: i64 = row.try_get("c").map_err(storage_err)?;
+        Ok(count.max(0) as u64)
+    }
+
+    async fn message_counts(&self) -> Result<MessageCounts, PortError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread,
+                    COALESCE(SUM(CASE WHEN interactive = 1 THEN 1 ELSE 0 END), 0) AS interactive
+             FROM messages",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(MessageCounts {
+            total: row.try_get::<i64, _>("total").map_err(storage_err)?.max(0) as u64,
+            unread: row.try_get::<i64, _>("unread").map_err(storage_err)?.max(0) as u64,
+            interactive: row
+                .try_get::<i64, _>("interactive")
+                .map_err(storage_err)?
+                .max(0) as u64,
+        })
+    }
+
+    async fn list_messages(
+        &self,
+        filter: MessageFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Vec<MessageRecord>, PortError> {
+        let sql = format!(
+            "SELECT * FROM messages{} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            message_filter_clause(filter)
+        );
+        let rows = sqlx::query(&sql)
+            .bind(limit as i64)
+            .bind(offset as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_message).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_db_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "mediterranean-store-{tag}-{}-{nanos}.db",
+            std::process::id()
+        ))
+    }
+
+    fn cleanup(path: &Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    fn message(id: &str, created_at: i64, read: bool, interactive: bool) -> MessageRecord {
+        MessageRecord {
+            id: id.to_string(),
+            key: Some(format!("key-{id}")),
+            level: MessageLevel::Info,
+            title: format!("title-{id}"),
+            summary: format!("summary-{id}"),
+            content: format!("content-{id}"),
+            page: "工作台".to_string(),
+            page_id: Some("workspace".to_string()),
+            created_at,
+            read,
+            muteable: true,
+            interactive,
+            actions: if interactive {
+                vec![MessageActionMeta {
+                    id: Some("retry".to_string()),
+                    label: "重试".to_string(),
+                    tone: Some("primary".to_string()),
+                    dismiss: false,
+                }]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn message_roundtrip_pagination_and_filters() {
+        let path = temp_db_path("messages");
+        let store = SqliteStore::connect(&path).await.expect("connect");
+        for i in 0..25 {
+            let mut msg = message(&format!("m{i:02}"), 1_000 + i, i % 2 == 0, i % 5 == 0);
+            msg.read = i >= 20;
+            store.upsert_message(&msg).await.expect("upsert");
+        }
+
+        // Newest first; 25 items -> 10/page gives 3 pages.
+        let page1 = store.list_messages(MessageFilter::All, 0, 10).await.unwrap();
+        assert_eq!(page1.len(), 10);
+        assert_eq!(page1[0].id, "m24");
+        assert_eq!(page1[9].id, "m15");
+        let page3 = store.list_messages(MessageFilter::All, 20, 10).await.unwrap();
+        assert_eq!(page3.len(), 5);
+        assert_eq!(page3[4].id, "m00");
+
+        let counts = store.message_counts().await.unwrap();
+        assert_eq!(counts.total, 25);
+        assert_eq!(counts.unread, 20);
+        assert_eq!(counts.interactive, 5);
+
+        // Interactive filter + metadata survives round-trip.
+        let interactive = store
+            .list_messages(MessageFilter::Interactive, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(interactive.len(), 5);
+        assert_eq!(interactive[0].id, "m20");
+        assert_eq!(interactive[0].actions[0].label, "重试");
+        assert_eq!(store.count_messages(MessageFilter::Interactive).await.unwrap(), 5);
+
+        // Upsert updates in place (no duplicate).
+        let mut updated = message("m00", 9_999, false, false);
+        updated.title = "updated-title".to_string();
+        store.upsert_message(&updated).await.unwrap();
+        assert_eq!(store.count_messages(MessageFilter::All).await.unwrap(), 25);
+        let mut newest = store.list_messages(MessageFilter::All, 0, 1).await.unwrap();
+        assert_eq!(newest.remove(0).title, "updated-title");
+
+        // Mark read / all read / clear read / delete.
+        assert!(store.set_message_read("m19", true).await.unwrap());
+        assert_eq!(store.message_counts().await.unwrap().unread, 19);
+        assert_eq!(store.mark_messages_by_key_read("key-m18").await.unwrap(), 1);
+        let marked_read = store.mark_all_messages_read().await.unwrap();
+        assert_eq!(marked_read, 18);
+        assert_eq!(store.message_counts().await.unwrap().unread, 0);
+        assert_eq!(store.count_messages(MessageFilter::Unread).await.unwrap(), 0);
+        let cleared = store.clear_read_messages().await.unwrap();
+        assert_eq!(cleared, 25);
+        assert_eq!(store.count_messages(MessageFilter::All).await.unwrap(), 0);
+
+        store.upsert_message(&message("solo", 1, false, false)).await.unwrap();
+        assert!(store.delete_message("solo").await.unwrap());
+        assert!(!store.delete_message("solo").await.unwrap());
+        assert!(store.get_message("solo").await.unwrap().is_none());
+
+        store.close().await;
+        cleanup(&path);
     }
 }

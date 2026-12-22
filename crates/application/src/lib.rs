@@ -10,6 +10,7 @@ mod exec;
 mod hosts;
 mod import;
 mod known_hosts;
+mod message;
 mod modules;
 mod registry;
 mod ssh_config;
@@ -36,7 +37,8 @@ use std::sync::Arc;
 
 use ports::{
     AlertStore, CloudProvider, CloudStore, Confirmer, CredentialVault, EventSink, HostRepository,
-    KnownHostsStore, Notifier, PolicyEngine, RegistryProvider, RegistryStore, Transport,
+    KnownHostsStore, MessageStore, Notifier, PolicyEngine, RegistryProvider, RegistryStore,
+    Transport,
 };
 
 /// Composition root handle passed to shells (CLI / desktop / future adapters).
@@ -54,6 +56,7 @@ pub struct App {
     pub(crate) registry_providers: Vec<Arc<dyn RegistryProvider>>,
     pub(crate) alert_store: Arc<dyn AlertStore>,
     pub(crate) notifiers: Vec<Arc<dyn Notifier>>,
+    pub(crate) message_store: Arc<dyn MessageStore>,
 }
 
 impl App {
@@ -72,6 +75,7 @@ impl App {
         registry_providers: Vec<Arc<dyn RegistryProvider>>,
         alert_store: Arc<dyn AlertStore>,
         notifiers: Vec<Arc<dyn Notifier>>,
+        message_store: Arc<dyn MessageStore>,
     ) -> Self {
         Self {
             hosts,
@@ -87,6 +91,7 @@ impl App {
             registry_providers,
             alert_store,
             notifiers,
+            message_store,
         }
     }
 }

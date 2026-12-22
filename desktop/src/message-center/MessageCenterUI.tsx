@@ -3,7 +3,11 @@ import { formatTime } from "../lib/format";
 import { LEVEL_META } from "./constants";
 import { useMessageCenter } from "./context";
 import { BellIcon } from "./icons";
-import type { AppMessage } from "./types";
+import { PAGE_SIZE_OPTIONS } from "./store";
+import { isInteractiveMessage, type AppMessage } from "./types";
+
+const STALE_ACTION_CLS =
+  "cursor-not-allowed rounded border border-ink-700 px-2 py-0.5 text-[10px] text-slate-500 opacity-70";
 
 function MessageCard({
   message,
@@ -24,8 +28,10 @@ function MessageCard({
   const [expanded, setExpanded] = useState(!message.read || focused);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const meta = LEVEL_META[message.level];
-  const interactive = (message.actions?.length ?? 0) > 0;
+  const interactive = isInteractiveMessage(message);
   const muted = message.key ? isMuted(message.key) : false;
+  const liveActions = message.actions ?? [];
+  const staleActions = message.staleActions ?? [];
 
   useEffect(() => {
     if (focused) {
@@ -129,9 +135,11 @@ function MessageCard({
           <div className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded border border-ink-700 bg-ink-950 p-2 text-[11px] leading-relaxed text-slate-300">
             {message.content}
           </div>
-          {(interactive || message.key) && (
+          {(liveActions.length > 0 ||
+            staleActions.length > 0 ||
+            message.key) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {message.actions?.map((action, index) => (
+              {liveActions.map((action, index) => (
                 <button
                   key={action.id ?? `${action.label}-${index}`}
                   type="button"
@@ -145,6 +153,17 @@ function MessageCard({
                   onClick={() => {
                     void runAction(message, action);
                   }}
+                >
+                  {action.label}
+                </button>
+              ))}
+              {staleActions.map((action, index) => (
+                <button
+                  key={action.id ?? `stale-${action.label}-${index}`}
+                  type="button"
+                  disabled
+                  className={STALE_ACTION_CLS}
+                  title="应用重启后该交互动作已失效，仅保留历史记录"
                 >
                   {action.label}
                 </button>
@@ -194,6 +213,15 @@ export function MessageCenterPanel({
   const {
     messages,
     unreadCount,
+    counts,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    filter,
+    setFilter,
+    setPage,
+    setPageSize,
     open,
     setOpen,
     focusedId,
@@ -201,14 +229,8 @@ export function MessageCenterPanel({
     markAllRead,
     clearRead,
   } = useMessageCenter();
-  const [filter, setFilter] = useState<"all" | "unread" | "interactive">("all");
   if (!open) return null;
-  const visible = messages.filter((message) => {
-    if (filter === "unread") return !message.read;
-    if (filter === "interactive") return (message.actions?.length ?? 0) > 0;
-    return true;
-  });
-  const readCount = messages.length - unreadCount;
+  const readCount = counts.total - counts.unread;
 
   return (
     <div className="fixed left-14 top-10 bottom-2 z-[130] flex w-[430px] max-w-[calc(100vw-4rem)] flex-col overflow-hidden rounded-xl border border-ink-600 bg-ink-900/95 text-xs shadow-2xl backdrop-blur-md">
@@ -253,12 +275,9 @@ export function MessageCenterPanel({
       <div className="flex items-center gap-1 border-b border-ink-700 bg-ink-950/40 px-3 py-1.5 text-[11px]">
         {(
           [
-            ["all", `全部（${messages.length}）`],
-            ["unread", `未读（${unreadCount}）`],
-            [
-              "interactive",
-              `交互消息（${messages.filter((m) => (m.actions?.length ?? 0) > 0).length}）`,
-            ],
+            ["all", `全部（${counts.total}）`],
+            ["unread", `未读（${counts.unread}）`],
+            ["interactive", `交互消息（${counts.interactive}）`],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -276,14 +295,14 @@ export function MessageCenterPanel({
         ))}
       </div>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
-        {visible.length === 0 && (
+        {messages.length === 0 && (
           <div className="py-10 text-center text-[11px] text-slate-500">
-            {messages.length === 0
-              ? "暂无消息。页面运行时的提示、警告和需要处理的交互消息都会汇总到这里。"
+            {counts.total === 0
+              ? "暂无消息。页面运行时的提示、警告和需要处理的交互消息都会汇总到这里并持久保存。"
               : "当前筛选条件下没有消息。"}
           </div>
         )}
-        {visible.map((message) => (
+        {messages.map((message) => (
           <MessageCard
             key={message.id}
             message={message}
@@ -299,6 +318,40 @@ export function MessageCenterPanel({
             }
           />
         ))}
+      </div>
+      <div className="flex items-center gap-2 border-t border-ink-700 bg-ink-950/60 px-3 py-2 text-[10px] text-slate-400">
+        <span>共 {total} 条</span>
+        <select
+          aria-label="每页条数"
+          value={pageSize}
+          onChange={(event) => setPageSize(Number(event.target.value))}
+          className="rounded border border-ink-700 bg-ink-900 px-1 py-0.5 text-[10px] text-slate-300 outline-none hover:border-ink-500"
+        >
+          {PAGE_SIZE_OPTIONS.map((size) => (
+            <option key={size} value={size}>
+              {size} 条/页
+            </option>
+          ))}
+        </select>
+        <span className="ml-auto">
+          第 {page} / {totalPages} 页
+        </span>
+        <button
+          type="button"
+          className="rounded border border-ink-700 px-2 py-0.5 text-slate-300 hover:bg-ink-800 hover:text-sky-300 disabled:cursor-default disabled:opacity-40"
+          disabled={page <= 1}
+          onClick={() => setPage(page - 1)}
+        >
+          上一页
+        </button>
+        <button
+          type="button"
+          className="rounded border border-ink-700 px-2 py-0.5 text-slate-300 hover:bg-ink-800 hover:text-sky-300 disabled:cursor-default disabled:opacity-40"
+          disabled={page >= totalPages}
+          onClick={() => setPage(page + 1)}
+        >
+          下一页
+        </button>
       </div>
     </div>
   );

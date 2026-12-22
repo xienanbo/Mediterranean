@@ -16,6 +16,8 @@ mediterranean-domain.workspace = true
 mediterranean-ports.workspace = true
 mediterranean-bootstrap.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

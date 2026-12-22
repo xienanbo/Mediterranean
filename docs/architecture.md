@@ -1,4 +1,7 @@
-# Mediterranean 架构说明（M0）
+# Mediterranean 技术架构与代码约定
+
+> 面向纯研发人员：架构分层、核心流程、技术选型、代码约定、构建发布与自动更新。
+> 用户向说明见 [README](../README.md)，产品理念与方向见 [product.md](product.md)。
 
 ## 1. 目标与边界
 
@@ -32,9 +35,9 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 | Crate | lib 名 | 职责 | 关键依赖 |
 |---|---|---|---|
 | `crates/domain` | `domain` | `Host`、`AuthMethod`、`KnownHost`、`ModuleInfo/ModuleParam`、`PolicyRule/Effect/Decision/CheckInput`、`DomainEvent` | serde、uuid、chrono |
-| `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`PortError` | async-trait、tokio、thiserror |
-| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器 | domain、ports、tokio、directories |
-| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却） | sqlx(sqlite, runtime-tokio) |
+| `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`MessageStore`、`PortError` | async-trait、tokio、thiserror |
+| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert/message`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器 | domain、ports、tokio、directories |
+| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却）、`MessageStore`（消息中心持久化与分页） | sqlx(sqlite, runtime-tokio) |
 | `crates/adapter-vault` | `adapter_vault` | `FileVault`：`vault.bin` 加解密，主密钥由 `keyring` 托管 | chacha20poly1305、keyring、rand、base64 |
 | `crates/adapter-policy` | `adapter_policy` | `TomlPolicy`：内置规则 + `policy.toml` 自定义规则；命令视图归一化（去引号/转义、`$IFS`、分隔符拆分、包装器剥离、嵌套 shell 递归、路径 basename） | regex、toml |
 | `crates/adapter-ssh` | `adapter_ssh` | `SshClient`：russh 连接/认证/exec/PTY shell；`check_server_key` 回调 `HostKeyVerifier` | russh 0.66（ring 后端）、tokio |
@@ -46,7 +49,7 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 | `crates/adapter-notify` | `adapter_notify` | `WebhookNotifier`（JSON + HMAC-SHA256 签名头）、`FeishuNotifier`（文本消息 + 可选 timestamp/sign 签名校验） | reqwest、serde_json、hex |
 | `crates/bootstrap` | `bootstrap` | 数据目录定位、目录初始化、装配 `App` | 上述全部 + directories |
 | `crates/cli` | 二进制 `mediterranean` | clap 命令解析、JSON 信封、退出码、TTY 提示、自描述 manifest 生成 | clap、serde_json |
-| `desktop/src-tauri` | `mediterranean_desktop_lib` | Tauri 命令、会话管理、确认弹窗桥接、事件通道转发 | tauri 2 |
+| `desktop/src-tauri` | `mediterranean_desktop_lib` | Tauri 命令（含消息中心持久化命令）、会话管理、确认弹窗桥接、事件通道转发；集成 tauri-plugin-updater / tauri-plugin-process | tauri 2、tauri-plugin-updater 2、tauri-plugin-process 2 |
 
 ## 3. 核心流程
 
@@ -120,9 +123,11 @@ Tauri: App::open_shell → SshClient::open_shell
   output 任务 → on_event.send(ShellEvent::Data/Closed)
 ```
 
-桌面端 IPC 命令清单：`list_hosts`、`add_host`、`update_host`、`remove_host`、`test_host`、`test_host_draft`、`policy_rules`、`exec_command`、`open_shell`、`write_session`、`resize_session`、`close_session`、`respond_prompt`、`import_ssh_config`、`list_known_hosts`、`remove_known_host`、`module_list`、`run_module`、`list_cloud_accounts`、`add_cloud_account`、`update_cloud_account`、`remove_cloud_account`、`test_cloud_account`、`test_cloud_account_draft`、`sync_cloud`、`list_cloud_instances`、`list_cloud_resources`、`get_cloud_cost`、`list_registry_sources`、`add_registry_source`、`update_registry_source`、`remove_registry_source`、`test_registry_source`、`test_registry_source_draft`、`sync_registry`、`list_registry_instances`、`list_registry_services`、`list_registry_configs`、`get_architecture_graph`、`get_architecture_runtime`、`list_notification_channels`、`add_notification_channel`、`remove_notification_channel`、`list_alert_rules`、`add_alert_rule`、`remove_alert_rule`、`send_test_alert`、`test_notification_channel`、`list_alerts`。
+桌面端 IPC 命令清单：`list_hosts`、`add_host`、`update_host`、`remove_host`、`test_host`、`test_host_draft`、`policy_rules`、`exec_command`、`open_shell`、`write_session`、`resize_session`、`close_session`、`respond_prompt`、`import_ssh_config`、`list_known_hosts`、`remove_known_host`、`module_list`、`run_module`、`list_cloud_accounts`、`add_cloud_account`、`update_cloud_account`、`remove_cloud_account`、`test_cloud_account`、`test_cloud_account_draft`、`sync_cloud`、`list_cloud_instances`、`list_cloud_resources`、`get_cloud_cost`、`list_registry_sources`、`add_registry_source`、`update_registry_source`、`remove_registry_source`、`test_registry_source`、`test_registry_source_draft`、`sync_registry`、`list_registry_instances`、`list_registry_services`、`list_registry_configs`、`get_architecture_graph`、`get_architecture_runtime`、`list_notification_channels`、`add_notification_channel`、`remove_notification_channel`、`list_alert_rules`、`add_alert_rule`、`remove_alert_rule`、`send_test_alert`、`test_notification_channel`、`list_alerts`、`list_messages`、`save_message`、`set_message_read`、`mark_all_messages_read`、`mark_messages_by_key_read`、`delete_message`、`clear_read_messages`、`message_counts`。
 
 M1 桌面端：多会话标签（每个标签一个常驻 `TerminalPane`，切换仅显示/隐藏并在激活时 `fit+focus`）；快速执行条复用 `exec_command` 策略门与确认弹窗；已知主机/策略规则入口固定在会话标签栏右侧；导入 `~/.ssh/config` 结果进入消息中心。
+
+启动自动更新（v1.0.0）：Tauri 初始化 `tauri-plugin-process` 与 `tauri-plugin-updater`；前端 `shell/updater.ts` 在启动约 1.2 秒后调用 `check()`（跳过开发模式，15 秒超时，检测失败静默忽略），读取 `https://github.com/xienanbo/Mediterranean/releases/latest/download/latest.json`。发现新版本时通过消息中心（key=`app-update`，不可静默）展示下载进度，自动 `downloadAndInstall`（Windows `passive` 模式）后 `relaunch()`；只接受通过 `tauri.conf.json` 内置公钥验签的更新包。
 
 ### 3.5 Shell 程序模块（M2）
 
@@ -185,21 +190,23 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 |---|---|
 | `App.tsx` | 应用外壳与工作台编排（导航、多会话终端、工作台侧栏、全局消息中心 Provider/Rail、确认弹窗） |
 | `Sidebar.tsx` | 所有左侧实例栏共享原语：可拖动记忆宽度、`SidebarPanel`、`ContextMenu`、无遮罩可拖动 `Modal` |
-| `MessageCenter.tsx`（门面） + `message-center/` | 独立消息中心模块：`types.ts`（消息契约）、`constants.ts`（等级样式/自动消失策略）、`icons.tsx`、`context.tsx`（Provider/Context/气泡栈/会话静默/动作执行）、`MessageCenterUI.tsx`（消息中心面板/消息卡/左侧窄栏入口） |
+| `MessageCenter.tsx`（门面） + `message-center/` | 独立消息中心模块：`types.ts`（消息契约）、`constants.ts`（等级样式/自动消失策略）、`icons.tsx`、`store.ts`（IPC 持久化桥接 + 浏览器预览内存兜底）、`context.tsx`（Provider/Context/气泡栈/会话静默/动作执行/分页状态）、`MessageCenterUI.tsx`（消息中心面板/消息卡/分页栏/左侧窄栏入口） |
 | `ArchitectureView.tsx` + `architecture/` | 架构页容器与领域模块：`types.ts` 拓扑/运行时/注册配置类型；`constants.ts` 类型/连线/属性字典；`icons.tsx` 象形图标与品牌色；`ui.tsx` 状态点/徽标/迷你仪表/流量数字；`layout.ts` 纵向单页布局与容器/嵌入计算；`edgeRouting.ts` 正交通道连线路由；`NodeCard.tsx` 各类节点卡片（memo）；`DetailPanel.tsx` 悬浮节点详情（含 SSH 内部信息）；`Minimap.tsx` 可折叠半透明概览（独立滚动监听）；`ViewOverlays.tsx` 右上角图例/筛选与左下角缩放/全屏悬浮控件 |
 | `CloudView.tsx` + `cloud/` | 云平台/主机资产合并页；`cloud/model.ts` 数据类型/格式化/字段提取，`cloud/CloudAccountForm.tsx` 账号弹窗表单 |
 | `RegistryView.tsx` + `registry/` | 注册配置中心页；`registry/model.ts` 类型/key 计算，`registry/RegistrySourceForm.tsx` 连接弹窗表单 |
 | `workspace/` | 工作台主机表单 `HostForms.tsx`（单台/批量）、`TerminalPane.tsx`（xterm 会话）、`types.ts`（Host 模型） |
-| `shell/` | `WindowControls.tsx` 无边框窗口最小化/最大化/关闭控制 |
+| `toolbox/` | 工具箱面板：`common.tsx`（模块调用/路径/格式化/ErrorBox 等共享原语）、`OverviewPanel.tsx`、`LogsPanel.tsx`、`FilesPanel.tsx`、`ArthasPanel.tsx`；`Toolbox.tsx` 仅保留容器与标签切换 |
+| `shell/` | `WindowControls.tsx` 无边框窗口最小化/最大化/关闭控制；`updater.ts` 启动自动更新流程 |
 | `lib/` | `format.ts` 共享格式化（时间/速率/容量/脱敏/解析），`ui.ts` 共享表单与按钮样式常量 |
-| `AlertsView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、工作台工具箱、代码块与终端输出高亮 |
+| `AlertsView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、工具箱容器、代码块与终端输出高亮（`App.tsx` 保留为共享工作台状态的总编排，不再继续拆） |
 
 **消息中心契约（所有页面统一遵守）**：
 - 发送：页面使用 `useMessageNotifier()` 获取稳定 `notify(input: NotifyInput)`；避免订阅消息列表导致页面重渲染。
 - `NotifyInput` 字段：`level`（`info | success | warning | error`）、`title`、`summary`（气泡概要，缺省截取自 content）、`content`（完整正文）、`page` + `pageId`（来源页面，可跳转；`pageId` 对应 `workspace/cloud/registry/architecture/alerts`）、`key`（去重与静默键：同 key 原地更新并重新未读）、`actions?: MessageAction[]`（存在即交互消息，纯提示不传）、`muteable`、`autoDismissMs`、`toast`。
-- 消费 UI：全局 Provider 渲染右上角气泡栈（纯提示按等级自动消失，错误常驻）；左侧窄栏图形入口带未读角标；消息中心面板支持全部/未读/交互筛选、已读未读切换、全部已读/清除已读、按页面跳转、操作执行、删除。
-- 「本次使用不再提示」：按 `key` 写入 `sessionStorage`，本次运行静默后续同 key 消息并标记已有消息已读；重开应用恢复。
-- 现状：工作台、云平台、注册配置中心、架构、预警均通过该模块输出成功/警告/错误/交互消息；架构运行时采集提示/失败已从页面内联移除，进入消息中心并支持「重新采集」交互动作。
+- 消费 UI：全局 Provider 渲染右上角气泡栈（纯提示按等级自动消失，错误常驻）；左侧窄栏图形入口带未读角标；消息中心面板支持全部/未读/交互筛选、已读未读切换、全部已读/清除已读、按页面跳转、操作执行、删除，以及分页栏（每页 10/20/50 条、上一页/下一页、总数/页数）。
+- **持久化与分页（v1.0.0）**：消息写入 SQLite `messages` 表（`save_message` upsert，同 `id` 原地更新）；列表由后端分页查询（`list_messages` 同时返回全局计数，另有 `message_counts` 命令），筛选与全局计数（全部/未读/交互）均在 SQL 中完成；页面只持有当前页数据。消息的动作 `onClick` 回调不持久化——重启后历史交互消息保留动作标签为禁用态 `staleActions`（提示"应用重启后该交互动作已失效"），`interactive` 标记仍参与筛选。非 Tauri 环境（纯浏览器预览）由 `store.ts` 的内存实现兜底。
+- 「本次使用不再提示」：按 `key` 写入 `sessionStorage`，本次运行静默后续同 key 消息并通过 `mark_messages_by_key_read` 将库内该 key 消息标为已读；重开应用恢复。
+- 现状：工作台、云平台、注册配置中心、架构、预警、系统更新均通过该模块输出成功/警告/错误/交互消息；架构运行时采集提示/失败已从页面内联移除，进入消息中心并支持「重新采集」交互动作。
 
 **架构视图性能与交互要点**：
 - 单页纵向流向 + 自动适宽缩放；节点卡片 `React.memo`，选中切换只重渲染受影响卡片；概览图滚动状态内聚在 `Minimap` 内并用 rAF 节流，避免滚动触发整页重渲染。
@@ -214,6 +221,7 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 - `mediterranean.db`（SQLite WAL）：
   - `hosts(id PK, name UNIQUE, address, port, username, auth_json, tags_json, created_at, updated_at)`；`auth_json` 仅存 `AuthMethod` 引用（`host:<id>:password` / `host:<id>:passphrase`），不存明文。
   - `known_hosts(host, port, fingerprint, updated_at, PK(host,port))`。
+- `messages(id PK, dedup_key, level, title, summary, content, page, page_id, created_at(Unix ms), is_read, muteable, interactive, actions_json)`：消息中心历史；索引 `idx_messages_created(created_at DESC, id DESC)`、`idx_messages_key(dedup_key)`；按 `created_at DESC, rowid DESC` 倒序分页。
 - `vault.bin`：`24B nonce || XChaCha20-Poly1305(JSON map<string,string>)`；原子写入（临时文件 + 替换）。
 - `policy.toml`：自定义规则（首次启动写入模板）。
 - 主密钥：`keyring` 服务名 `Mediterranean` / 用户名 `vault-master-key`；无钥匙串时降级 `master.key`。
@@ -241,24 +249,111 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 | CLI | clap 4 derive | 成熟、可直接反射生成 manifest | bpaf、argh、lexopt |
 | 策略 | regex + globset（待接入）+ TOML 规则 | 声明式、可审计、无脚本运行成本 | Rhai、Cedar、Casbin |
 | 事件总线 | tokio::sync::broadcast | 零额外依赖满足进程内联动 | flume、crossbeam-channel |
-| 测试 | cargo test + Python paramiko 冒烟测试 | 真实 SSH 协议端到端覆盖 | mockito、proptest |
+| 测试 | cargo test + Python paramiko 冒烟测试 + 策略暴力测试 | 真实 SSH 协议端到端覆盖与策略回归 | mockito、proptest |
+| 自动更新 | tauri-plugin-updater + tauri-plugin-process | 官方插件；GitHub Release 静态 `latest.json` + 签名校验；Windows passive 安装 | Sparkle、Squirrel |
+| 安装包 | NSIS（Tauri 内置，SimpChinese，自定义模板） | 中文向导、默认安装目录可按规则指定；与 updater 无缝配合 | WiX/MSI、Inno Setup |
+| 发布 | GitHub Releases + tauri-action（手动触发工作流） | 公开仓库免服务器，安装包/签名/更新清单一体托管 | 对象存储静态托管、自建更新服务器 |
 
-## 6. 扩展点（后续里程碑）
+## 6. 代码约定
+
+### 6.1 分层与依赖（硬约束）
+
+- `domain` 只含纯数据模型与枚举（无 I/O、无异步）；`ports` 只含 trait 契约与少量跨层数据结构；`application` 只依赖 `domain`/`ports`，严禁依赖任何 adapter 或具体 IO；adapter 具体实现只在 `bootstrap` 装配；壳层（`cli`、`desktop`）只通过 `bootstrap::build_app` 获得的 `Arc<App>` 调用用例。
+- 新增能力的标准路径：`domain` 模型 → `ports` trait/数据结构 → `application` 用例 → `adapter-*` 实现 → `bootstrap` 装配 → `cli`/`desktop/src-tauri` IPC。不得在壳层直接拼 SQL、读凭据库或调用云 API。
+- 消息中心是「桌面壳能力」但仍遵守分层：`domain::message` + `ports::MessageStore` + `application/src/message.rs` + `adapter_store` 实现 + desktop IPC。
+
+### 6.2 Rust 约定
+
+- 错误：adapter 返回 `PortError`，application 返回 `AppError`（`From<PortError>` 统一转换），Tauri 命令对外 `Result<T, String>`；生产路径禁止 `unwrap()`/`expect()`（仅 `main`/测试允许）。best-effort 的副作用（预警触发、旧密文清理）显式忽略错误且不得掩盖主业务错误。
+- 命名与序列化：Rust 标识符 snake_case；数据库列/JSON 字段 snake_case；Tauri 前端参数用 camelCase（Tauri 自动映射到 Rust snake_case）；内部枚举（如 `MessageLevel`/`MessageFilter`）serde `snake_case` 字符串存储。
+- SQLite：表名蛇形复数（`messages`、`alert_rules`）；建表统一 `CREATE TABLE IF NOT EXISTS`，加列用 `PRAGMA table_info` 检查后 `ALTER TABLE`（见 `hosts` 迁移）；时间在既有表存 RFC3339 文本、消息表存 Unix 毫秒；连接开 WAL + busy_timeout。
+- 注释与文案：公共类型/用例写 `///` doc 注释；面向用户的 UI 与 CLI 提示用中文，内部日志/错误可用英文；不写"解释代码怎么工作"的冗余注释，只解释约束与原因。
+- 测试：单元测试放在对应实现文件末尾 `#[cfg(test)] mod tests`，不依赖真实外部服务（mock/固定向量/本地临时 SQLite）；新增用例覆盖正常路径与边界（如分页 clamp、筛选计数）。修改策略规则或命令视图必须跑 `python3 test/policy_bruteforce.py`；改动核心流程跑 `python3 test/smoke_cli.py`；提交前至少 `cargo test --workspace` + `cd desktop && npx tsc --noEmit`。
+
+### 6.3 前端约定
+
+- 目录职责：`XxxView.tsx` 是页面容器，只做数据加载、状态编排与组合；业务组件/模型/工具放对应模块子目录（`architecture/`、`cloud/`、`registry/`、`workspace/`、`toolbox/`、`message-center/`、`shell/`）；跨页面共享的格式化与样式常量放 `lib/`。页面模块之间不互相 import 私有组件，通过 `lib/` 或模块公开入口复用。
+- 消息输出：所有页面统一用 `useMessageNotifier()` 的 `notify(input: NotifyInput)`，禁止自建 toast/alert；需要原地更新或"本次使用不再提示"的消息必须提供 `key`；交互消息动作出错由消息中心统一回报；用户可静默的消息默认 `muteable`。
+- 样式与类型：Tailwind 原子类 + `lib/ui.ts` 共享表单/按钮类；TypeScript strict，`noUnusedLocals/Parameters` 开启，`npx tsc --noEmit` 必须 0 错；不使用 `any`。
+- 版本号：UI 中的版本号来自 Vite 注入的 `__APP_VERSION__`（源自 `desktop/package.json`），不硬编码。
+- 性能：长列表/画布组件用 `React.memo`，滚动/缩放类状态内聚并用 rAF 节流；消息中心列表分页在 SQL 侧完成，不在前端全量加载。
+- 持久化：只能通过 IPC 命令访问 SQLite（`message-center/store.ts` 封装）；非 Tauri 环境保留内存兜底仅用于浏览器预览。
+
+### 6.4 Git 与协作
+
+- 提交信息采用 Conventional Commits 前缀：`feat:`、`fix:`、`refactor:`、`docs:`、`chore:`、`release:`，后接简短中文/英文说明；一个提交只做一件事。
+- 禁止提交密钥与数据：`~/.tauri/mediterranean.key`、`vault.bin`、`*.db`、`.env*`、`target/`、`dist/`、`bin/*.exe` 已在 `.gitignore` 或约定不入库；GitHub Actions 签名密钥只放 Secrets。
+- 文档与代码同步更新：用户可见变化改 `README.md`；方向/定位变化改 `docs/product.md`；架构/约定/接口变化改 `docs/architecture.md`。
+- 发版前检查清单：版本号三处一致（`Cargo.toml` workspace、`desktop/package.json`、`desktop/src-tauri/tauri.conf.json`）→ `cargo test --workspace` → 前端 `tsc + build` → 冒烟与策略测试 → 重新生成 `manifest/mediterranean.manifest.json` → 打安装包并发布。
+
+## 7. 构建、发布与自动更新
+
+### 7.1 版本号规则
+
+- `vMAJOR.MINOR.PATCH`：**MAJOR = 大更新**，**MINOR = 一般更新**，**PATCH = 小优化**；首个正式版 `v1.0.0`。
+- 版本号唯一来源需同步三处：根 `Cargo.toml` 的 `[workspace.package].version`、`desktop/package.json`、`desktop/src-tauri/tauri.conf.json`（`Cargo.lock` 随构建自动更新；前端版本显示由 Vite 从 package.json 注入）。
+- 发布 tag 固定为 `v<version>`（如 `v1.0.0`）。
+
+### 7.2 本地构建与发布
+
+```bash
+# 1) 构建 CLI sidecar + NSIS 安装包 + 更新签名（需 updater 私钥）
+python3 test/build_installer.py
+#   等价于：python3 test/prepare_sidecar.py && cd desktop && pnpm tauri build
+
+# 2) 生成 latest.json 并创建/更新 GitHub Release，上传安装包、.sig、latest.json
+python3 test/publish_release.py --notes-file release-notes/v1.0.0.md
+#   支持 --skip-build 复用已构建产物、--draft 先建草稿
+```
+
+- 更新签名密钥：`pnpm tauri signer generate -w ~/.tauri/mediterranean.key` 生成（私钥绝不入库，**丢失后无法再为已安装用户推送更新，务必备份**；公钥写入 `tauri.conf.json` `plugins.updater.pubkey`）。本地构建时通过环境变量 `TAURI_SIGNING_PRIVATE_KEY`（路径或内容）提供给 Tauri。
+- 产物位置：`target/release/bundle/nsis/Mediterranean_<version>_x64-setup.exe` 及其 `.sig`，`latest.json` 由 `publish_release.py` 生成在同一目录；独立 exe 复制到 `bin/Mediterranean-<version>.exe`（仅本地部署用，不入库）。
+- GitHub Actions：`.github/workflows/release.yml`（`workflow_dispatch` 手动触发）在 `windows-latest` 上执行 sidecar 构建 + `tauri-action@v1`，自动创建 Release 并生成 `latest.json`。需在仓库 Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可为空）。
+
+### 7.3 安装包（NSIS）
+
+- 配置：`bundle.windows.nsis` → `languages: ["SimpChinese"]`（中文安装向导）、`installMode: "perMachine"`、`template: "nsis/installer.nsi"`。
+- 自定义模板 `desktop/src-tauri/nsis/installer.nsi` 基于 Tauri CLI 2.13.1 官方 `installer.nsi`，仅修改 `.onInit` 默认安装目录逻辑：存在 D 盘时默认 `D:\Program Files\Mediterranean`，否则回退 `$PROGRAMFILES64\Mediterranean`（C 盘）；用户仍可在目录选择页修改；升级/覆盖安装沿用上次安装目录（模板 `RestorePreviousInstallLocation`）。升级 Tauri CLI 大版本时需按新版本官方模板重新合并该处改动。
+
+### 7.4 自动更新清单（latest.json）
+
+`plugins.updater.endpoints` 指向 `https://github.com/xienanbo/Mediterranean/releases/latest/download/latest.json`；`bundle.createUpdaterArtifacts: true` 让 Tauri 产出安装包签名 `.sig`。清单结构：
+
+```json
+{
+  "version": "1.0.0",
+  "notes": "更新说明",
+  "pub_date": "2026-12-22T10:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "<安装包 .sig 文件内容>",
+      "url": "https://github.com/xienanbo/Mediterranean/releases/download/v1.0.0/Mediterranean_1.0.0_x64-setup.exe"
+    }
+  }
+}
+```
+
+客户端行为：启动后调用 `check()` → 有更新则消息中心展示进度并自动 `downloadAndInstall`（Windows `passive`：小进度窗口、无需交互）→ 安装完成后 `relaunch()`；下载/安装失败仅记录控制台日志，不阻塞使用；检测请求失败（离线等）静默跳过。
+
+## 8. 扩展点（后续里程碑）
 
 - **RegistryProvider**：已实现 Nacos v1 OpenAPI（自动遍历命名空间/分组、服务/实例/配置 + 主机/服务关联）；trait 预留 Consul/Eureka/K8s。
 - **ShellModule**：模块清单自描述 + 经策略门执行；当前为 application 内置（system-overview/log-view/files/arthas/runtime-snapshot），后续可抽外部插件。
 - **Notifier**：通用 webhook + 飞书机器人（签名校验），规则匹配与冷却去重；后续可增加静默时段/重试/升级。
 - **TrafficSource**：当前架构流量来源为 SSH 主机 `runtime-snapshot` 的 established TCP 套接字采样（`ss -Htinp` + `/proc` 计数差分），后续可接 VPC Flow Log 或云厂商监控。
 
-## 7. 状态与已知限制（M0–M5 路线图完成，v0.7.0 持续增强）
+## 9. 状态与已知限制（v1.0.0）
 
 - 主机编辑与测试连接（v0.7.0）：`App::update_host(HostUpdate)` 支持部分更新；凭据语义为 `password=Some` 切密码认证、`identity_file=Some` 切私钥认证、均 `None` 保持原凭据（可单独设置/更新私钥口令）；切换认证类型后 best-effort 删除旧 vault 密文。`App::test_connection_draft(TestHostInput)` 用于表单未保存参数测试：传 `password`/`identity_file` 直接测，传 `existing_id` 且未传新凭据时复用已存凭据；测试同样走主机密钥校验（未知指纹会触发确认），但不写入/改动主机记录、不触发预警。CLI 新增 `host edit`，`host test` 扩展未保存参数测试（`saved:false`）。
 - 桌面端增强：统一左侧实例栏 + 无遮罩可拖动弹窗；云平台与主机资产合并（扩展资源标签、ECS 挂载详情、全部云账号范围）；工作台主机拖拽多选与批量编辑（名称/IP 除外，一致预填、不一致留空并统一更新）；注册配置中心左右分栏服务筛选；消息中心独立模块（纯提示/交互、已读未读、时间/页面/等级、气泡概要、本次使用不再提示）；架构视图为纵向单页布局（区域容器、SSH 状态标签与 SSH 内部信息、悬浮详情/筛选/缩放/概览、非卡片元素不展示 KMS/密钥对/运维主机）。
-- 打包：NSIS 安装包 + CLI sidecar（`test/prepare_sidecar.py` + `cd desktop && pnpm tauri build` → `target/release/bundle/nsis/Mediterranean_0.7.0_x64-setup.exe`；无安装包发布可用 `pnpm tauri build --no-bundle` 生成独立 exe）。
+- 文档拆分（v1.0.0）：`README.md` 面向用户/技术主管（下载、核心功能、安全性、重要链接）；`docs/product.md` 面向有产品思维的研发（理念、方向、判断标准）；`docs/architecture.md`（本文件）面向纯研发（架构、技术选型、代码约定、发布流程）。
+- 消息中心持久化（v1.0.0）：消息存 SQLite `messages` 表，后端分页 + 筛选 + 全局计数；重启后历史保留、交互动作变禁用态（`staleActions`）；"本次使用不再提示"仍为会话级（sessionStorage）并同步将库内同 key 消息标为已读。
+- 安装包与自动更新（v1.0.0）：NSIS 中文向导、默认 `D:\Program Files\Mediterranean`（无 D 盘回退 C 盘）、GitHub Releases + `latest.json` + tauri-plugin-updater 启动自动更新、安装包签名校验；GitHub Actions 手动发布工作流。限制：自动更新依赖 GitHub Release 网络可达（受限网络可能检测失败，失败静默）；安装为 perMachine，更新安装时会触发管理员权限提示；仅构建 Windows x64 产物；私有签名密钥需自行备份。
+- 工具箱拆分（v1.0.0）：`Toolbox.tsx` 按四个面板拆入 `toolbox/`；`App.tsx`（约 1300 行）因工作台状态与云同步刷新共享紧密，暂不再拆分。
 - 预警：Webhook 与飞书投递经本地 HTTP 捕获服务器端到端验证（签名头/签名公式/冷却抑制/自动触发/历史保留）；未连接真实飞书开放平台（请求格式按官方自定义机器人签名算法实现，接入真实机器人地址即可；如遇响应字段差异需微调）。规则仅支持新增/删除（不可编辑）；无静默时段/重试/升级。
 - 云平台：已支持多类扩展资源同步（EVS/EIP/ELB/监听器/证书/HSS/RDS/DCS/RocketMQ/SMN/OBS/KMS/VPC/子网/安全组）与主机资产合并视图；真实云 API 仍建议用实际账号复核费用字段/华为 project_id；仅支持 AK/SK 长期凭据。
 - 注册中心：仅 Nacos v1 OpenAPI（自动遍历命名空间、分组与服务/配置）；真实 Nacos 鉴权/版本行为未实测；Consul/Eureka/K8s 未接入。
 - 架构视图：单页纵向流向（非无限画布）；KMS 密钥、SSH 密钥对与运维主机卡片不单独展示（SSH 状态/内部信息通过 ECS 卡片标签进入）；云监控指标当前仅华为云 Cloud Eye 接入，其余依赖主机 SSH 快照；流量采样受 SSH 可达性与策略限制。
-- 消息中心：消息列表仅保存在当前运行内存，静默 key 存于 sessionStorage（仅本次运行有效）；消息历史不持久化。
+- 消息中心：历史消息已持久化（SQLite）并分页；但消息的交互动作回调不持久化（重启后仅显示禁用标签），"本次使用不再提示"为会话级（重开应用恢复）。
 - Shell 模块为 application 内置（尚未抽出 `ShellModule` 插件 trait / 外部 crate）；文件传输走 SSH exec + `find/stat/base64`；日志查看为快照 tail；Arthas 助手依赖主机已有 `arthas-boot.jar`；不支持 ssh-agent。
 - 策略引擎为静态 shell 归一层：能拆解引号/转义/变量空替换/花括号展开/命令替换拼接/包装器/嵌套 shell 等常见混淆；但无法静态还原脚本文件内容、运行时变量拼接（`a=rm; $a -rf /` 由 `confirm-dynamic-command` 人工确认）、任意命令替换输出（`confirm-command-substitution` 人工确认）、解释器内联代码/动态 shell/管道进 shell 或解释器（人工确认）、`sed e`/`tar` 外部命令钩子（人工确认）。

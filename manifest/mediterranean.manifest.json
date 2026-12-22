@@ -680,6 +680,80 @@
               "summary": "Add a cloud account (secret key is stored encrypted in the vault)"
             },
             {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Account name or id",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                },
+                {
+                  "global": false,
+                  "help": "New unique account name",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "New provider: aliyun | huawei | tencent",
+                  "long": "provider",
+                  "name": "provider",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PROVIDER"
+                },
+                {
+                  "global": false,
+                  "help": "New AccessKey ID / SecretId",
+                  "long": "access-key-id",
+                  "name": "access_key_id",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "ACCESS_KEY_ID"
+                },
+                {
+                  "global": false,
+                  "help": "New secret key (stored encrypted; omit to keep the current one)",
+                  "long": "secret-access-key",
+                  "name": "secret_access_key",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SECRET_ACCESS_KEY"
+                },
+                {
+                  "global": false,
+                  "help": "Replace comma-separated region list (pass empty string to use provider default)",
+                  "long": "regions",
+                  "name": "regions",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REGIONS"
+                }
+              ],
+              "path": "cloud account edit",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Update an existing cloud account (omitted secret keeps the stored one)"
+            },
+            {
               "args": [],
               "path": "cloud account list",
               "risk": "low",
@@ -704,6 +778,70 @@
               "risk": "medium",
               "subcommands": [],
               "summary": "Remove a cloud account (also deletes its synced instances/costs and secret)"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Saved account name or id (omit when testing unsaved fields; when combined with overrides, its stored secret is reused if omitted)",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                },
+                {
+                  "global": false,
+                  "help": "Provider for an unsaved test: aliyun | huawei | tencent",
+                  "long": "provider",
+                  "name": "provider",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PROVIDER"
+                },
+                {
+                  "global": false,
+                  "help": "AccessKey ID / SecretId for an unsaved test",
+                  "long": "access-key-id",
+                  "name": "access_key_id",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "ACCESS_KEY_ID"
+                },
+                {
+                  "global": false,
+                  "help": "Secret key for an unsaved test (not saved)",
+                  "long": "secret-access-key",
+                  "name": "secret_access_key",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SECRET_ACCESS_KEY"
+                },
+                {
+                  "global": false,
+                  "help": "Comma-separated regions for the test (optional)",
+                  "long": "regions",
+                  "name": "regions",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REGIONS"
+                }
+              ],
+              "calls_external_api": true,
+              "path": "cloud account test",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Test cloud API connectivity (saved account, or unsaved parameters)"
             }
           ],
           "summary": "Manage cloud accounts"
@@ -853,28 +991,6 @@
                 },
                 {
                   "global": false,
-                  "help": "Namespace id (default: public)",
-                  "long": "namespace",
-                  "name": "namespace",
-                  "possible_values": [],
-                  "required": false,
-                  "short": null,
-                  "takes_value": true,
-                  "value_name": "NAMESPACE"
-                },
-                {
-                  "global": false,
-                  "help": "Group name (default: DEFAULT_GROUP)",
-                  "long": "group",
-                  "name": "group",
-                  "possible_values": [],
-                  "required": false,
-                  "short": null,
-                  "takes_value": true,
-                  "value_name": "GROUP"
-                },
-                {
-                  "global": false,
                   "help": "Optional username for Nacos auth",
                   "long": "username",
                   "name": "username",
@@ -899,7 +1015,81 @@
               "path": "registry source add",
               "risk": "medium",
               "subcommands": [],
-              "summary": "Add a registry source (password, if any, is stored encrypted in the vault)"
+              "summary": "Add a registry connection (namespaces/groups are discovered on sync; password is stored encrypted)"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Source name or id",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                },
+                {
+                  "global": false,
+                  "help": "New unique source name",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "New provider (default: nacos)",
+                  "long": "provider",
+                  "name": "provider",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PROVIDER"
+                },
+                {
+                  "global": false,
+                  "help": "New server URL (trailing /nacos is stripped)",
+                  "long": "server-url",
+                  "name": "server_url",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SERVER_URL"
+                },
+                {
+                  "global": false,
+                  "help": "New username (empty string clears auth and the stored password)",
+                  "long": "username",
+                  "name": "username",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "USERNAME"
+                },
+                {
+                  "global": false,
+                  "help": "New password (stored encrypted; omit to keep the current one)",
+                  "long": "password",
+                  "name": "password",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PASSWORD"
+                }
+              ],
+              "path": "registry source edit",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Update a registry connection (omitted fields stay; --username \"\" clears auth)"
             },
             {
               "args": [],
@@ -926,6 +1116,70 @@
               "risk": "medium",
               "subcommands": [],
               "summary": "Remove a registry source (also deletes synced instances and secret)"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Saved source name or id (omit when testing unsaved fields; when combined with overrides, its stored password is reused if omitted)",
+                  "long": null,
+                  "name": "reference",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REFERENCE"
+                },
+                {
+                  "global": false,
+                  "help": "Provider for an unsaved test (default: nacos)",
+                  "long": "provider",
+                  "name": "provider",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PROVIDER"
+                },
+                {
+                  "global": false,
+                  "help": "Server URL for an unsaved test",
+                  "long": "server-url",
+                  "name": "server_url",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SERVER_URL"
+                },
+                {
+                  "global": false,
+                  "help": "Username for an unsaved test (empty string = no auth)",
+                  "long": "username",
+                  "name": "username",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "USERNAME"
+                },
+                {
+                  "global": false,
+                  "help": "Password for an unsaved test (not saved)",
+                  "long": "password",
+                  "name": "password",
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PASSWORD"
+                }
+              ],
+              "calls_external_api": true,
+              "path": "registry source test",
+              "risk": "medium",
+              "subcommands": [],
+              "summary": "Test registry connectivity (saved source, or unsaved parameters)"
             }
           ],
           "summary": "Manage registry sources"
@@ -987,6 +1241,36 @@
           "risk": "low",
           "subcommands": [],
           "summary": "List synced service instances and their linked hosts"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Filter by source name or id",
+              "long": "source",
+              "name": "source",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SOURCE"
+            },
+            {
+              "global": false,
+              "help": "Filter by namespace",
+              "long": "namespace",
+              "name": "namespace",
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "NAMESPACE"
+            }
+          ],
+          "path": "registry configs",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "List synced configuration items (Nacos config center)"
         }
       ],
       "summary": "Manage service registries (Nacos) and sync services/instances"
@@ -1002,6 +1286,14 @@
           "risk": "low",
           "subcommands": [],
           "summary": "Print the unified architecture graph (nodes + edges) as JSON"
+        },
+        {
+          "args": [],
+          "calls_external_api": true,
+          "path": "architecture runtime",
+          "risk": "low",
+          "subcommands": [],
+          "summary": "Collect current runtime metrics (cloud monitor + SSH) and live traffic"
         }
       ],
       "summary": "Unified architecture graph (cloud instances + hosts + registry services)"
@@ -1397,6 +1689,23 @@
         }
       ],
       "risk": "high"
+    },
+    {
+      "description": "主机实时快照：CPU/内存/磁盘 IO/网络速率、TCP 连接句柄与当前连接对端流量（只读，约 1 秒采样）",
+      "name": "runtime-snapshot",
+      "notes": [
+        "只读采集：/proc/stat、/proc/meminfo、/proc/diskstats、/proc/net/*、ss -Htinp；需要主机允许读取 /proc 与 ss"
+      ],
+      "params": [
+        {
+          "default": null,
+          "description": "无需参数",
+          "example": "{}",
+          "name": "none",
+          "required": false
+        }
+      ],
+      "risk": "low"
     }
   ],
   "name": "mediterranean",
@@ -1420,5 +1729,5 @@
   },
   "schema_version": "1.0",
   "usage": "mediterranean [--json] [--data-dir DIR] <command> [options]",
-  "version": "0.7.0"
+  "version": "1.0.0"
 }

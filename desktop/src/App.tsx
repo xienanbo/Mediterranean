@@ -20,6 +20,7 @@ import {
   useResizableSidebar,
 } from "./Sidebar";
 import { WindowControls } from "./shell/WindowControls";
+import { checkForAppUpdate } from "./shell/updater";
 import { HostForm, HostBatchForm } from "./workspace/HostForms";
 import { TerminalPane } from "./workspace/TerminalPane";
 import type { Host } from "./workspace/types";
@@ -181,6 +182,14 @@ function AppContent() {
   useEffect(() => {
     loadHosts();
   }, [loadHosts]);
+
+  // 每次启动检测 GitHub Release 新版本，有更新则自动下载安装并重启。
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate(notify);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [notify]);
 
   useEffect(() => {
     if (showBatchEdit && selectedHosts.length <= 1) {
@@ -571,7 +580,7 @@ function AppContent() {
             Mediterranean
           </span>
           <span data-tauri-drag-region className="text-xs text-slate-500">
-            v0.7.0
+            v{__APP_VERSION__}
           </span>
           <nav
             data-tauri-drag-region

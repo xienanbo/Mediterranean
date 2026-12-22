@@ -6,7 +6,7 @@ use std::sync::Arc;
 use application::{App, EventBus, KnownHostsVerifier};
 use ports::{
     AlertStore, CloudProvider, CloudStore, Confirmer, HostKeyApprover, KnownHostsStore,
-    HostRepository, Notifier, RegistryProvider, RegistryStore,
+    HostRepository, MessageStore, Notifier, RegistryProvider, RegistryStore,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +74,7 @@ pub async fn build_app(
     let registry_providers: Vec<Arc<dyn RegistryProvider>> =
         vec![Arc::new(adapter_registry_nacos::NacosRegistry::new())];
     let alert_store: Arc<dyn AlertStore> = store.clone();
+    let message_store: Arc<dyn MessageStore> = store.clone();
     let notifiers: Vec<Arc<dyn Notifier>> = vec![
         Arc::new(adapter_notify::WebhookNotifier::new()),
         Arc::new(adapter_notify::FeishuNotifier::new()),
@@ -93,6 +94,7 @@ pub async fn build_app(
         registry_providers,
         alert_store,
         notifiers,
+        message_store,
     );
     // Ensure previously synced cloud ECS get their auto-managed workbench hosts.
     let _ = app.reconcile_cloud_hosts().await;

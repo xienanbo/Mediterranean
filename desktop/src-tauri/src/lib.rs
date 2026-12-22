@@ -11,8 +11,8 @@ use application::{
 use async_trait::async_trait;
 use domain::{
     AlertRecord, AlertRule, ArchitectureRuntime, CloudAccount, CloudCostRecord, CloudResource,
-    Host, KnownHost, ModuleInfo, NotificationChannel, PolicyRule, RegistryConfig, RegistrySource,
-    TopologyGraph,
+    Host, KnownHost, MessageCounts, MessageFilter, MessagePage, MessageRecord, ModuleInfo,
+    NotificationChannel, PolicyRule, RegistryConfig, RegistrySource, TopologyGraph,
 };
 use ports::{
     ConfirmOutcome, ConfirmRequest, Confirmer, HostKeyApprover, PortError, ShellInput, ShellOutput,
@@ -891,12 +891,106 @@ async fn respond_prompt(
 }
 
 // ---------------------------------------------------------------------------
+// Message center persistence
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn list_messages(
+    state: State<'_, DesktopState>,
+    filter: Option<String>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+) -> Result<MessagePage, String> {
+    let filter = filter
+        .as_deref()
+        .map(MessageFilter::parse)
+        .unwrap_or(MessageFilter::All);
+    state
+        .app
+        .list_message_page(filter, page.unwrap_or(1), page_size.unwrap_or(0))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_message(state: State<'_, DesktopState>, message: MessageRecord) -> Result<(), String> {
+    state
+        .app
+        .save_message(message)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_message_read(
+    state: State<'_, DesktopState>,
+    id: String,
+    read: bool,
+) -> Result<bool, String> {
+    state
+        .app
+        .set_message_read(&id, read)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mark_all_messages_read(state: State<'_, DesktopState>) -> Result<u64, String> {
+    state
+        .app
+        .mark_all_messages_read()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mark_messages_by_key_read(
+    state: State<'_, DesktopState>,
+    key: String,
+) -> Result<u64, String> {
+    state
+        .app
+        .mark_messages_by_key_read(&key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_message(state: State<'_, DesktopState>, id: String) -> Result<bool, String> {
+    state
+        .app
+        .delete_message(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_read_messages(state: State<'_, DesktopState>) -> Result<u64, String> {
+    state
+        .app
+        .clear_read_messages()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn message_counts(state: State<'_, DesktopState>) -> Result<MessageCounts, String> {
+    state
+        .app
+        .message_counts()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let pending = Arc::new(PendingPrompts::new());
             let prompts = DesktopPrompts {
@@ -964,7 +1058,15 @@ pub fn run() {
             write_session,
             resize_session,
             close_session,
-            respond_prompt
+            respond_prompt,
+            list_messages,
+            save_message,
+            set_message_read,
+            mark_all_messages_read,
+            mark_messages_by_key_read,
+            delete_message,
+            clear_read_messages,
+            message_counts
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mediterranean");

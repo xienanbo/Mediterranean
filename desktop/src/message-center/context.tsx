@@ -3,22 +3,50 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import { truncate } from "../lib/format";
 import { defaultAutoDismiss, LEVEL_META } from "./constants";
-import type { AppMessage, MessageAction, NotifyInput } from "./types";
+import {
+  DEFAULT_PAGE_SIZE,
+  clearReadMessages,
+  deleteMessage,
+  fetchMessages,
+  markAllMessagesRead,
+  markMessagesByKeyRead,
+  persistMessage,
+  setMessageRead,
+} from "./store";
+import {
+  actionMeta,
+  isInteractiveMessage,
+  type AppMessage,
+  type MessageAction,
+  type MessageCounts,
+  type MessageFilter,
+  type NotifyInput,
+} from "./types";
 
 interface MessageCenterContextValue {
+  /** Entries of the current page (filtered + paged by SQLite). */
   messages: AppMessage[];
   toasts: AppMessage[];
   unreadCount: number;
+  counts: MessageCounts;
+  /** Total entries matching the current filter. */
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  filter: MessageFilter;
   open: boolean;
   focusedId: string | null;
   setOpen: (value: boolean) => void;
   focusMessage: (id: string | null) => void;
+  setFilter: (filter: MessageFilter) => void;
+  setPage: (page: number) => void;
+  setPageSize: (size: number) => void;
   notify: (input: NotifyInput) => string | null;
   markRead: (id: string, read?: boolean) => void;
   markAllRead: () => void;
@@ -39,6 +67,8 @@ const MessageNotifyContext = createContext<
 >(null);
 
 const MUTE_STORAGE_KEY = "mediterranean.messages.muted.session";
+
+const EMPTY_COUNTS: MessageCounts = { total: 0, unread: 0, interactive: 0 };
 
 function loadMutedKeys(): Set<string> {
   try {
@@ -71,6 +101,17 @@ function nextMessageId(): string {
   return `msg-${Date.now()}-${messageSequence}`;
 }
 
+interface ViewState {
+  filter: MessageFilter;
+  page: number;
+  pageSize: number;
+}
+
+interface ListMeta {
+  total: number;
+  counts: MessageCounts;
+}
+
 export function MessageCenterProvider({ children }: { children: React.ReactNode }) {
   const [messages, setMessages] = useState<AppMessage[]>([]);
   const messagesRef = useRef<AppMessage[]>([]);
@@ -79,7 +120,55 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
   const mutedRef = useRef(mutedKeys);
   const [open, setOpen] = useState(false);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [view, setView] = useState<ViewState>({
+    filter: "all",
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+  });
+  const viewRef = useRef<ViewState>(view);
+  const [meta, setMeta] = useState<ListMeta>({ total: 0, counts: EMPTY_COUNTS });
   const timersRef = useRef<Map<string, number>>(new Map());
+  /** Monotonic request id so stale async reloads cannot overwrite newer views. */
+  const reloadSeqRef = useRef(0);
+  /** Messages created in this run, keyed by dedup key (in-place updates). */
+  const sessionMessagesRef = useRef<Map<string, AppMessage>>(new Map());
+
+  const applyPage = useCallback((nextView: ViewState, items: AppMessage[], total: number, counts: MessageCounts) => {
+    viewRef.current = nextView;
+    setView(nextView);
+    messagesRef.current = items;
+    setMessages(items);
+    setMeta({ total, counts });
+  }, []);
+
+  const reload = useCallback(
+    async (target?: ViewState) => {
+      const requested = target ?? viewRef.current;
+      const seq = ++reloadSeqRef.current;
+      try {
+        const result = await fetchMessages(
+          requested.filter,
+          requested.page,
+          requested.pageSize,
+        );
+        if (seq !== reloadSeqRef.current) return;
+        applyPage(
+          { filter: requested.filter, page: result.page, pageSize: result.pageSize },
+          result.items,
+          result.total,
+          result.counts,
+        );
+      } catch (err) {
+        // Keep the previous page visible; persistence failures must not break UI.
+        console.error("加载消息中心失败", err);
+      }
+    },
+    [applyPage],
+  );
+
+  useEffect(() => {
+    void reload(viewRef.current);
+  }, [reload]);
 
   useEffect(() => {
     mutedRef.current = mutedKeys;
@@ -96,15 +185,6 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
     [],
   );
 
-  const commitMessages = useCallback(
-    (updater: (prev: AppMessage[]) => AppMessage[]) => {
-      const next = updater(messagesRef.current);
-      messagesRef.current = next;
-      setMessages(next);
-    },
-    [],
-  );
-
   const dismissToast = useCallback((id: string) => {
     const timer = timersRef.current.get(id);
     if (timer !== undefined) {
@@ -116,28 +196,39 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
 
   const markRead = useCallback(
     (id: string, read = true) => {
-      commitMessages((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, read } : item)),
+      const next = messagesRef.current.map((item) =>
+        item.id === id ? { ...item, read } : item,
       );
+      messagesRef.current = next;
+      setMessages(next);
+      void setMessageRead(id, read)
+        .catch((err) => console.error("更新消息已读状态失败", err))
+        .finally(() => void reload());
     },
-    [commitMessages],
+    [reload],
   );
 
   const removeMessage = useCallback(
     (id: string) => {
-      commitMessages((prev) => prev.filter((item) => item.id !== id));
       dismissToast(id);
+      void deleteMessage(id)
+        .catch((err) => console.error("删除消息失败", err))
+        .finally(() => void reload());
     },
-    [commitMessages, dismissToast],
+    [dismissToast, reload],
   );
 
   const markAllRead = useCallback(() => {
-    commitMessages((prev) => prev.map((item) => ({ ...item, read: true })));
-  }, [commitMessages]);
+    void markAllMessagesRead()
+      .catch((err) => console.error("全部已读失败", err))
+      .finally(() => void reload());
+  }, [reload]);
 
   const clearRead = useCallback(() => {
-    commitMessages((prev) => prev.filter((item) => !item.read));
-  }, [commitMessages]);
+    void clearReadMessages()
+      .catch((err) => console.error("清除已读消息失败", err))
+      .finally(() => void reload());
+  }, [reload]);
 
   const muteKey = useCallback(
     (key: string) => {
@@ -147,10 +238,7 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
         next.add(key);
         return next;
       });
-      // Mark existing messages with this key as read and dismiss their bubbles.
-      commitMessages((prev) =>
-        prev.map((item) => (item.key === key ? { ...item, read: true } : item)),
-      );
+      // Dismiss bubbles and persist "read" for every message carrying this key.
       setToasts((prev) => {
         for (const toast of prev) {
           if (toast.key === key) {
@@ -163,8 +251,11 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
         }
         return prev.filter((item) => item.key !== key);
       });
+      void markMessagesByKeyRead(key)
+        .catch((err) => console.error("标记消息已读失败", err))
+        .finally(() => void reload());
     },
-    [commitMessages],
+    [reload],
   );
 
   const isMuted = useCallback(
@@ -203,45 +294,57 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
       const content = input.content ?? input.summary ?? input.title;
       const summary = input.summary ?? truncate(content, 96);
       const now = Date.now();
-      const existingIndex = key
-        ? messagesRef.current.findIndex((item) => item.key === key)
-        : -1;
-      let message: AppMessage;
-      if (existingIndex >= 0) {
-        const existing = messagesRef.current[existingIndex];
-        message = {
-          ...existing,
-          level,
-          title: input.title,
-          summary,
-          content,
-          page: input.page,
-          pageId: input.pageId ?? existing.pageId,
-          createdAt: now,
-          read: false,
-          actions: input.actions,
-          muteable: input.muteable ?? existing.muteable,
-        };
-        commitMessages((prev) =>
-          prev.map((item, index) => (index === existingIndex ? message : item)),
-        );
-      } else {
-        message = {
-          id: nextMessageId(),
-          key,
-          level,
-          title: input.title,
-          summary,
-          content,
-          page: input.page,
-          pageId: input.pageId,
-          createdAt: now,
-          read: false,
-          actions: input.actions,
-          muteable: input.muteable ?? true,
-        };
-        commitMessages((prev) => [message, ...prev]);
-      }
+      const existing = key ? sessionMessagesRef.current.get(key) : undefined;
+      const actions = input.actions;
+      const message: AppMessage = existing
+        ? {
+            ...existing,
+            level,
+            title: input.title,
+            summary,
+            content,
+            page: input.page,
+            pageId: input.pageId ?? existing.pageId,
+            createdAt: now,
+            read: false,
+            actions,
+            muteable: input.muteable ?? existing.muteable,
+            interactive: (actions?.length ?? 0) > 0,
+          }
+        : {
+            id: nextMessageId(),
+            key,
+            level,
+            title: input.title,
+            summary,
+            content,
+            page: input.page,
+            pageId: input.pageId,
+            createdAt: now,
+            read: false,
+            actions,
+            muteable: input.muteable ?? true,
+            interactive: (actions?.length ?? 0) > 0,
+          };
+      if (key) sessionMessagesRef.current.set(key, message);
+
+      void persistMessage({
+        id: message.id,
+        key: message.key,
+        level: message.level,
+        title: message.title,
+        summary: message.summary,
+        content: message.content,
+        page: message.page,
+        pageId: message.pageId,
+        createdAt: message.createdAt,
+        read: message.read,
+        muteable: message.muteable ?? true,
+        interactive: message.interactive ?? false,
+        actions: (message.actions ?? []).map(actionMeta),
+      })
+        .catch((err) => console.error("保存消息失败", err))
+        .finally(() => void reload());
 
       if (input.toast !== false) {
         setToasts((prev) => {
@@ -252,7 +355,7 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
       }
       return message.id;
     },
-    [commitMessages, scheduleToastDismiss],
+    [reload, scheduleToastDismiss],
   );
 
   const runAction = useCallback(
@@ -281,23 +384,57 @@ export function MessageCenterProvider({ children }: { children: React.ReactNode 
       dismissToast(id);
       setFocusedId(id);
       setOpen(true);
+      // Newest messages live on page 1 of "all"; make sure the focused one is visible.
+      if (viewRef.current.filter !== "all" || viewRef.current.page !== 1) {
+        void reload({ ...viewRef.current, filter: "all", page: 1 });
+      }
     },
-    [markRead, dismissToast],
+    [markRead, dismissToast, reload],
   );
 
-  const unreadCount = useMemo(
-    () => messages.reduce((sum, item) => sum + (item.read ? 0 : 1), 0),
-    [messages],
+  const changeFilter = useCallback(
+    (filter: MessageFilter) => {
+      if (viewRef.current.filter === filter && viewRef.current.page === 1) return;
+      void reload({ ...viewRef.current, filter, page: 1 });
+    },
+    [reload],
   );
+
+  const changePage = useCallback(
+    (page: number) => {
+      const next = Math.max(1, page);
+      if (next === viewRef.current.page) return;
+      void reload({ ...viewRef.current, page: next });
+    },
+    [reload],
+  );
+
+  const changePageSize = useCallback(
+    (pageSize: number) => {
+      void reload({ ...viewRef.current, pageSize, page: 1 });
+    },
+    [reload],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(meta.total / view.pageSize));
 
   const value: MessageCenterContextValue = {
     messages,
     toasts,
-    unreadCount,
+    unreadCount: meta.counts.unread,
+    counts: meta.counts,
+    total: meta.total,
+    page: view.page,
+    pageSize: view.pageSize,
+    totalPages,
+    filter: view.filter,
     open,
     focusedId,
     setOpen,
     focusMessage: setFocusedId,
+    setFilter: changeFilter,
+    setPage: changePage,
+    setPageSize: changePageSize,
     notify,
     markRead,
     markAllRead,
@@ -337,7 +474,6 @@ export function useMessageNotifier(): (input: NotifyInput) => string | null {
   }
   return notify;
 }
-
 
 function MessageToastStack() {
   const { toasts, dismissToast, openMessage, muteKey, isMuted, runAction, markRead } =
@@ -449,3 +585,6 @@ function MessageToastStack() {
     </div>
   );
 }
+
+// Re-exported for callers that want to classify a message without importing types.
+export { isInteractiveMessage };

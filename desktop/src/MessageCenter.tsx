@@ -10,6 +10,10 @@ export {
 export type {
   AppMessage,
   MessageAction,
+  MessageActionMeta,
+  MessageActionTone,
+  MessageCounts,
+  MessageFilter,
   MessageLevel,
   NotifyInput,
 } from "./message-center/types";
