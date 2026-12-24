@@ -198,7 +198,7 @@ impl App {
                             return Err(AppError::ConfirmationRequired {
                                 rule_id,
                                 reason,
-                                host: host.name.clone(),
+                                target: host.name.clone(),
                                 command: command.to_string(),
                                 approval_id: Some(approval.id),
                             });

@@ -77,6 +77,16 @@ enum Commands {
         #[command(subcommand)]
         command: RegistryCmd,
     },
+    /// Jenkins: inspect jobs, recent builds and last successful release commits
+    Jenkins {
+        #[command(subcommand)]
+        command: JenkinsCmd,
+    },
+    /// Local Git repos: status, fetch, log and switch to release commits
+    Git {
+        #[command(subcommand)]
+        command: GitCmd,
+    },
     /// Unified architecture graph (cloud instances + hosts + registry services)
     Architecture {
         #[command(subcommand)]
@@ -488,6 +498,168 @@ struct RegistrySourceTestArgs {
 }
 
 #[derive(Subcommand, Debug)]
+enum JenkinsCmd {
+    /// Manage configured Jenkins servers (token stored in the encrypted vault)
+    Server {
+        #[command(subcommand)]
+        command: JenkinsServerCmd,
+    },
+    /// Fetch jobs and their last build status into the local cache
+    Sync {
+        /// Server name or id (default: all configured servers)
+        #[arg(long)]
+        server: Option<String>,
+    },
+    /// List synced jobs (service/environment are parsed from `<service>-<env>`)
+    Jobs {
+        /// Filter by environment suffix (dev, test, prod, hw-prod, ...)
+        #[arg(long)]
+        env: Option<String>,
+        /// Filter by service prefix (gateway, oatuh, pms-device, ...)
+        #[arg(long)]
+        service: Option<String>,
+        /// Substring match on job name
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// Show recent builds of a job (live from Jenkins, includes parameters/changes/commit)
+    Builds {
+        /// Job name (e.g. gateway-dev)
+        job: String,
+        /// Max builds to return (default 10, max 50)
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Resolve the last successful build and its git commit
+    LastSuccess {
+        /// Job name (e.g. gateway-dev)
+        #[arg(long)]
+        job: Option<String>,
+        /// Service prefix (used with --env instead of --job)
+        #[arg(long)]
+        service: Option<String>,
+        /// Environment suffix (used with --service instead of --job)
+        #[arg(long)]
+        env: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum JenkinsServerCmd {
+    /// Add or configure a Jenkins server
+    Add {
+        /// Server name (unique, default: default)
+        #[arg(long, default_value = "default")]
+        name: String,
+        /// Jenkins base URL, e.g. https://jenkins.example.com
+        #[arg(long)]
+        url: String,
+        /// Jenkins username
+        #[arg(long)]
+        username: String,
+        /// API token (prefer --token-stdin to keep it out of argv)
+        #[arg(long)]
+        token: Option<String>,
+        /// Read the API token from stdin
+        #[arg(long, conflicts_with = "token")]
+        token_stdin: bool,
+        /// Skip TLS certificate verification (self-signed Jenkins)
+        #[arg(long)]
+        insecure: bool,
+    },
+    /// List configured Jenkins servers (tokens are never shown)
+    List,
+    /// Remove a Jenkins server, its synced jobs and stored token
+    Remove {
+        /// Server name or id
+        server: String,
+    },
+    /// Test connectivity and credentials for a Jenkins server
+    Test {
+        /// Server name or id
+        server: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum GitCmd {
+    /// Manage local git repositories under the registered paths
+    Repo {
+        #[command(subcommand)]
+        command: GitRepoCmd,
+    },
+    /// Show live branch/HEAD/dirty status for one or all repositories
+    Status {
+        /// Repo name (omit for all repositories)
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Fetch remote branches/tags for one or all repositories (never moves HEAD)
+    Fetch {
+        /// Repo name (omit for all repositories)
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Show recent commits of a repository
+    Log {
+        /// Repo name
+        #[arg(long)]
+        repo: String,
+        /// Max commits (default 10, max 100)
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Switch a repository to a commit or to an environment's last successful release.
+    /// High risk: goes through operation policy + human approval.
+    Switch {
+        /// Repo name
+        #[arg(long)]
+        repo: String,
+        /// Commit SHA or git ref to check out (mutually exclusive with --env)
+        #[arg(long, conflicts_with = "env")]
+        rev: Option<String>,
+        /// Environment name; uses the Jenkins job `<service>-<env>` last successful build commit
+        #[arg(long)]
+        env: Option<String>,
+        /// Discard tracked uncommitted changes before switching (requires its own approval)
+        #[arg(long)]
+        discard: bool,
+        /// Resolve and report the target commit without switching
+        #[arg(long)]
+        dry_run: bool,
+        /// Approval id returned by a previous confirmation_required result
+        #[arg(long, value_name = "ID")]
+        approval: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum GitRepoCmd {
+    /// Register an existing local git repository
+    Add {
+        /// Repo name (unique)
+        #[arg(long)]
+        name: String,
+        /// Local repository path (e.g. D:\workspace\xchd_web)
+        #[arg(long)]
+        path: String,
+        /// Jenkins service prefix to match jobs (default: repo name)
+        #[arg(long)]
+        service: Option<String>,
+        /// Git remote name (default: origin)
+        #[arg(long)]
+        remote: Option<String>,
+    },
+    /// List registered repositories
+    List,
+    /// Unregister a repository (does not delete its files)
+    Remove {
+        /// Repo name
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum ArchitectureCmd {
     /// Print the unified architecture graph (nodes + edges) as JSON
     Graph,
@@ -799,7 +971,7 @@ impl From<AppError> for CliFailure {
             AppError::ConfirmationRequired {
                 rule_id,
                 reason,
-                host,
+                target,
                 command,
                 approval_id,
             } => {
@@ -811,7 +983,8 @@ impl From<AppError> for CliFailure {
                     "此操作需要人工确认。把 error.details 原样告诉用户：请用户在 Mediterranean 桌面端确认，或在交互终端执行 `mediterranean approval approve {id_text}`；批准后用同一条命令加 `--approval {id_text}` 重试。不要改写命令、不要重试原命令、不要尝试绕过审批。"
                 );
                 let mut details = json!({
-                    "host": host,
+                    "target": target,
+                    "host": target,
                     "command": command,
                     "rule_id": rule_id,
                     "reason": reason,
@@ -881,6 +1054,15 @@ impl From<AppError> for CliFailure {
                     .with_hint("通知发送失败：检查渠道 URL、密钥与网络。")
                     .with_retryable(true)
             }
+            AppError::Git(message) => Self::new("git_error", EXIT_ERROR, format!("git error: {message}"))
+                .with_hint("Git 操作失败：确认仓库路径存在、是 git 仓库且远程可访问；可用 `mediterranean --json git status --repo <name>` 诊断。工作区有未提交修改时需显式 `--discard` 并获人工批准。"),
+            AppError::Jenkins(message) => Self::new(
+                "jenkins_error",
+                EXIT_ERROR,
+                format!("jenkins error: {message}"),
+            )
+            .with_hint("Jenkins 请求失败：核对服务器地址、用户名/API Token、TLS 与网络；可用 `mediterranean --json jenkins server test <name>` 诊断。")
+            .with_retryable(true),
         }
     }
 }
@@ -1328,6 +1510,386 @@ async fn run_with_app(
                 }
             }
         }
+        Commands::Jenkins { command } => match command {
+            JenkinsCmd::Server { command } => match command {
+                JenkinsServerCmd::Add {
+                    name,
+                    url,
+                    username,
+                    token,
+                    token_stdin,
+                    insecure,
+                } => {
+                    let token = pick_secret(token, token_stdin)?.ok_or_else(|| {
+                        CliFailure::new(
+                            "invalid_input",
+                            EXIT_INVALID_INPUT,
+                            "jenkins API token is required (use --token-stdin)",
+                        )
+                        .with_hint("推荐：echo $TOKEN | mediterranean --json jenkins server add --url <url> --username <user> --token-stdin")
+                    })?;
+                    let server = app
+                        .add_jenkins_server(application::NewJenkinsServer {
+                            name,
+                            url,
+                            username,
+                            token,
+                            verify_tls: !insecure,
+                        })
+                        .await?;
+                    emit(json_mode, &server, started, |server| {
+                        println!(
+                            "added jenkins server '{}' url={} username={} id={}",
+                            server.name, server.url, server.username, server.id
+                        );
+                    })?
+                }
+                JenkinsServerCmd::List => {
+                    let servers = app.list_jenkins_servers().await?;
+                    emit(
+                        json_mode,
+                        json!({ "servers": &servers }),
+                        started,
+                        |_| {
+                            if servers.is_empty() {
+                                println!("no jenkins servers configured");
+                            }
+                            for server in &servers {
+                                println!(
+                                    "{}  {}  user={}  verify_tls={}  id={}",
+                                    server.name,
+                                    server.url,
+                                    server.username,
+                                    server.verify_tls,
+                                    server.id
+                                );
+                            }
+                        },
+                    )?
+                }
+                JenkinsServerCmd::Remove { server } => {
+                    let removed = app.remove_jenkins_server(&server).await?;
+                    emit(
+                        json_mode,
+                        json!({ "removed": &removed }),
+                        started,
+                        |_| println!("removed jenkins server '{}'", removed.name),
+                    )?
+                }
+                JenkinsServerCmd::Test { server } => {
+                    let result = app.test_jenkins_server(&server).await?;
+                    emit(
+                        json_mode,
+                        json!({ "server": server, "result": result }),
+                        started,
+                        |_| println!("jenkins ok: {result}"),
+                    )?
+                }
+            },
+            JenkinsCmd::Sync { server } => {
+                let result = app.sync_jenkins(server.as_deref()).await?;
+                emit(json_mode, &result, started, |result| {
+                    for server in &result.servers {
+                        println!(
+                            "synced server '{}': {} jobs",
+                            server.server_name, server.jobs
+                        );
+                    }
+                    println!("total jobs: {}", result.total_jobs);
+                })?
+            }
+            JenkinsCmd::Jobs {
+                env,
+                service,
+                search,
+            } => {
+                let jobs = app
+                    .list_jenkins_jobs(env.as_deref(), service.as_deref(), search.as_deref())
+                    .await?;
+                emit(
+                    json_mode,
+                    json!({ "jobs": &jobs }),
+                    started,
+                    |_| {
+                        if jobs.is_empty() {
+                            println!("no synced jobs (run `mediterranean jenkins sync` first)");
+                        }
+                        for job in &jobs {
+                            println!(
+                                "{:<28} env={:<8} last={} success={} failure={}",
+                                job.name,
+                                if job.environment.is_empty() { "-" } else { &job.environment },
+                                job.last_build_number
+                                    .map(|n| format!("#{n}{}", job.last_build_result.as_deref().map(|r| format!("({r})")).unwrap_or_default()))
+                                    .unwrap_or_else(|| "-".to_string()),
+                                job.last_success_number
+                                    .map(|n| format!("#{n}"))
+                                    .unwrap_or_else(|| "-".to_string()),
+                                job.last_failure_number
+                                    .map(|n| format!("#{n}"))
+                                    .unwrap_or_else(|| "-".to_string()),
+                            );
+                        }
+                    },
+                )?
+            }
+            JenkinsCmd::Builds { job, limit } => {
+                let builds = app.jenkins_builds(&job, limit).await?;
+                emit(
+                    json_mode,
+                    json!({ "job": job, "builds": &builds }),
+                    started,
+                    |_| {
+                        if builds.is_empty() {
+                            println!("no builds for job '{job}'");
+                        }
+                        for build in &builds {
+                            println!(
+                                "#{} {} commit={} branch={} by={}",
+                                build.number,
+                                build.result.as_deref().unwrap_or(if build.building { "BUILDING" } else { "UNKNOWN" }),
+                                build.commit_sha.as_deref().map(|s| &s[..s.len().min(10)]).unwrap_or("-"),
+                                build.branch.as_deref().unwrap_or("-"),
+                                build.triggered_by.as_deref().unwrap_or("-"),
+                            );
+                        }
+                    },
+                )?
+            }
+            JenkinsCmd::LastSuccess { job, service, env } => {
+                let result = if let Some(job) = job {
+                    app.jenkins_last_success(&job).await?
+                } else {
+                    let service = service.ok_or_else(|| {
+                        CliFailure::new(
+                            "invalid_input",
+                            EXIT_INVALID_INPUT,
+                            "--job or both --service and --env are required",
+                        )
+                    })?;
+                    let env = env.ok_or_else(|| {
+                        CliFailure::new(
+                            "invalid_input",
+                            EXIT_INVALID_INPUT,
+                            "--job or both --service and --env are required",
+                        )
+                    })?;
+                    app.resolve_last_success(&service, &env).await?
+                };
+                emit(json_mode, &result, started, |result| {
+                    println!(
+                        "job {} #{} result={} commit={}",
+                        result.job.name,
+                        result.build.number,
+                        result.build.result.as_deref().unwrap_or("-"),
+                        result.commit_sha
+                    );
+                })?
+            }
+        },
+        Commands::Git { command } => match command {
+            GitCmd::Repo { command } => match command {
+                GitRepoCmd::Add {
+                    name,
+                    path,
+                    service,
+                    remote,
+                } => {
+                    let repo = app
+                        .add_git_repo(application::NewGitRepo {
+                            name,
+                            path,
+                            service,
+                            remote,
+                        })
+                        .await?;
+                    emit(json_mode, &repo, started, |repo| {
+                        println!(
+                            "registered git repo '{}' path={} service={} remote={}",
+                            repo.name, repo.path, repo.service, repo.remote
+                        );
+                    })?
+                }
+                GitRepoCmd::List => {
+                    let repos = app.list_git_repos().await?;
+                    emit(
+                        json_mode,
+                        json!({ "repos": &repos }),
+                        started,
+                        |_| {
+                            if repos.is_empty() {
+                                println!("no git repos registered");
+                            }
+                            for repo in &repos {
+                                println!(
+                                    "{}  {}  service={}  remote={}",
+                                    repo.name, repo.path, repo.service, repo.remote
+                                );
+                            }
+                        },
+                    )?
+                }
+                GitRepoCmd::Remove { name } => {
+                    let removed = app.remove_git_repo(&name).await?;
+                    emit(
+                        json_mode,
+                        json!({ "removed": &removed }),
+                        started,
+                        |_| println!("unregistered git repo '{}'", removed.name),
+                    )?
+                }
+            },
+            GitCmd::Status { repo } => {
+                if let Some(reference) = repo {
+                    let view = app.git_repo_status(&reference).await?;
+                    emit(json_mode, &view, started, |view| {
+                        println!(
+                            "{}  path={}  branch={} head={} dirty={} untracked={}",
+                            view.repo.name,
+                            view.repo.path,
+                            view.status.as_ref().and_then(|s| s.branch.clone()).unwrap_or_else(|| "(detached)".into()),
+                            view.status.as_ref().and_then(|s| s.head.as_deref()).map(|s| &s[..s.len().min(10)]).unwrap_or("-"),
+                            view.status.as_ref().map(|s| s.dirty).unwrap_or(false),
+                            view.status.as_ref().map(|s| s.untracked).unwrap_or(false),
+                        );
+                        if let Some(err) = &view.error {
+                            println!("  error: {err}");
+                        }
+                    })?
+                } else {
+                    let views = app.list_git_repos_with_status().await?;
+                    emit(
+                        json_mode,
+                        json!({ "repos": &views }),
+                        started,
+                        |_| {
+                            if views.is_empty() {
+                                println!("no git repos registered");
+                            }
+                            for view in &views {
+                                match &view.status {
+                                    Some(status) => println!(
+                                        "{}  branch={} head={} dirty={} changes={}",
+                                        view.repo.name,
+                                        status.branch.as_deref().unwrap_or("(detached)"),
+                                        status.head.as_deref().map(|s| &s[..s.len().min(10)]).unwrap_or("-"),
+                                        status.dirty,
+                                        status.changes.len()
+                                    ),
+                                    None => println!(
+                                        "{}  error={}",
+                                        view.repo.name,
+                                        view.error.as_deref().unwrap_or("unknown")
+                                    ),
+                                }
+                            }
+                        },
+                    )?
+                }
+            }
+            GitCmd::Fetch { repo } => {
+                let reports = app
+                    .fetch_git_repos(
+                        repo.as_deref(),
+                        false,
+                        &application::OperationOptions::cli(None),
+                    )
+                    .await?;
+                let failures: Vec<&application::GitFetchReport> =
+                    reports.iter().filter(|report| !report.ok).collect();
+                if !failures.is_empty() {
+                    let summary = failures
+                        .iter()
+                        .map(|report| {
+                            format!(
+                                "{}: {}",
+                                report.repo_name,
+                                report.error.as_deref().unwrap_or("fetch failed")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return Err(CliFailure::new(
+                        "git_error",
+                        EXIT_ERROR,
+                        format!("git fetch failed: {summary}"),
+                    )
+                    .with_hint("检查远程地址、网络与凭据（使用系统 git 配置）；可运行 `mediterranean --json git status --repo <name>` 诊断。")
+                    .with_retryable(true)
+                    .with_details(json!({ "reports": &reports })));
+                }
+                emit(
+                    json_mode,
+                    json!({ "reports": &reports }),
+                    started,
+                    |_| {
+                        for report in &reports {
+                            println!(
+                                "{}  fetched={} head={} {}",
+                                report.repo_name,
+                                report.ok,
+                                report.head_after.as_deref().map(|s| &s[..s.len().min(10)]).unwrap_or("-"),
+                                report.note
+                            );
+                        }
+                    },
+                )?
+            }
+            GitCmd::Log { repo, limit } => {
+                let commits = app.git_repo_log(&repo, limit).await?;
+                emit(
+                    json_mode,
+                    json!({ "repo": repo, "commits": &commits }),
+                    started,
+                    |_| {
+                        for commit in &commits {
+                            println!(
+                                "{}  {}  {}  {}",
+                                commit.short_hash, commit.author, commit.subject, commit.timestamp_ms
+                            );
+                        }
+                    },
+                )?
+            }
+            GitCmd::Switch {
+                repo,
+                rev,
+                env,
+                discard,
+                dry_run,
+                approval,
+            } => {
+                let opts = application::OperationOptions::cli(approval);
+                let result = app
+                    .switch_git_repo(
+                        &repo,
+                        application::GitSwitchRequest {
+                            rev,
+                            env,
+                            discard,
+                            dry_run,
+                        },
+                        &opts,
+                    )
+                    .await?;
+                emit(json_mode, &result, started, |result| {
+                    println!(
+                        "{}: {} -> {} ({}{}){}{}",
+                        result.repo_name,
+                        result.previous_head.as_deref().map(|s| &s[..s.len().min(10)]).unwrap_or("-"),
+                        &result.new_head[..result.new_head.len().min(10)],
+                        result.source,
+                        result
+                            .job_name
+                            .as_ref()
+                            .map(|job| format!(" {job} #{}", result.build_number.unwrap_or(0)))
+                            .unwrap_or_default(),
+                        if result.detached { " [detached]" } else { "" },
+                        if result.dry_run { " [dry-run]" } else { "" }
+                    );
+                })?
+            }
+        },
         Commands::Policy { command } => match command {
             PolicyCmd::Check { cmd, host } => {
                 let (host_name, host_tags) = match &host {
@@ -1360,9 +1922,10 @@ async fn run_with_app(
             }
             PolicyCmd::List => {
                 let rules = app.policy_rules();
+                let operation_rules = app.policy_operation_rules();
                 emit(
                     json_mode,
-                    json!({ "rules": &rules }),
+                    json!({ "rules": &rules, "operation_rules": &operation_rules }),
                     started,
                     |_| {
                         for rule in &rules {
@@ -1371,6 +1934,16 @@ async fn run_with_app(
                                 domain::PolicyEffect::RequireConfirm => "require_confirm",
                             };
                             println!("[{effect}] {} - {}", rule.id, rule.description);
+                        }
+                        for rule in &operation_rules {
+                            let effect = match rule.effect {
+                                domain::PolicyEffect::Deny => "deny",
+                                domain::PolicyEffect::RequireConfirm => "require_confirm",
+                            };
+                            println!(
+                                "[{effect}] ({}) {} - {}",
+                                rule.operation, rule.id, rule.description
+                            );
                         }
                     },
                 )?
@@ -2284,6 +2857,10 @@ async fn run_with_app(
             let alert_rules = app.list_alert_rules().await?;
             let pending = app.pending_approvals().await?;
             let rules = app.policy_rules();
+            let operation_rules = app.policy_operation_rules();
+            let jenkins_servers = app.list_jenkins_servers().await?;
+            let jenkins_jobs = app.list_jenkins_jobs(None, None, None).await?;
+            let git_repos = app.list_git_repos().await?;
             let agent = agent::user_status();
             let resolved_data_dir = data_dir
                 .clone()
@@ -2329,8 +2906,20 @@ async fn run_with_app(
                     "registry_sources": registry_sources.len(),
                     "alert_rules": alert_rules.len(),
                     "policy_rules": rules.len(),
+                    "operation_rules": operation_rules.len(),
                     "pending_approvals": pending.len(),
+                    "jenkins_servers": jenkins_servers.len(),
+                    "jenkins_jobs": jenkins_jobs.len(),
+                    "git_repos": git_repos.len(),
                 },
+                "jenkins_servers": jenkins_servers
+                    .iter()
+                    .map(|server| json!({ "id": server.id, "name": server.name, "url": server.url }))
+                    .collect::<Vec<_>>(),
+                "git_repos": git_repos
+                    .iter()
+                    .map(|repo| json!({ "name": repo.name, "path": repo.path, "service": repo.service, "remote": repo.remote }))
+                    .collect::<Vec<_>>(),
                 "pending_approvals": pending_items,
                 "agent": agent,
                 "notes": [
@@ -2346,11 +2935,13 @@ async fn run_with_app(
                     resolved_data_dir
                 );
                 println!(
-                    "hosts: {}  cloud_accounts: {}  registry_sources: {}  alert_rules: {}  pending_approvals: {}",
+                    "hosts: {}  cloud_accounts: {}  registry_sources: {}  alert_rules: {}  jenkins_jobs: {}  git_repos: {}  pending_approvals: {}",
                     hosts.len(),
                     cloud_accounts.len(),
                     registry_sources.len(),
                     alert_rules.len(),
+                    jenkins_jobs.len(),
+                    git_repos.len(),
                     pending.len()
                 );
                 for host in &hosts {

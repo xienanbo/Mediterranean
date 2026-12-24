@@ -34,12 +34,14 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 
 | Crate | lib 名 | 职责 | 关键依赖 |
 |---|---|---|---|
-| `crates/domain` | `domain` | `Host`、`AuthMethod`、`KnownHost`、`ModuleInfo/ModuleParam`、`PolicyRule/Effect/Decision/CheckInput`、`ApprovalRequest`、`ActivityRecord`、`DomainEvent` | serde、uuid、chrono |
-| `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`MessageStore`、`ApprovalStore`、`ActivityStore`、`PortError` | async-trait、tokio、thiserror |
-| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert/message/approval/activity`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器。`exec.rs` 提供 `ExecOptions{approval_id, timeout, actor}` 并通过 tokio task-local 让模块内命令继承；`approval.rs` 负责人工审批与活动记录 | domain、ports、tokio、directories、tracing |
-| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却）、`MessageStore`（消息中心持久化与分页）、`ApprovalStore`（人工审批单）、`ActivityStore`（执行活动记录） | sqlx(sqlite, runtime-tokio) |
+| `crates/domain` | `domain` | `Host`、`AuthMethod`、`KnownHost`、`ModuleInfo/ModuleParam`、`PolicyRule/Effect/Decision/CheckInput`、`OperationRule/CheckInput`、`ApprovalRequest`、`ActivityRecord`、`JenkinsServer/JenkinsJob`、`GitRepo`、`DomainEvent` | serde、uuid、chrono |
+| `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`（命令规则 + `evaluate_operation` 操作规则）、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`MessageStore`、`ApprovalStore`、`ActivityStore`、`JenkinsApi`/`JenkinsStore`、`GitOps`/`GitRepoStore`、`PortError` | async-trait、tokio、thiserror |
+| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert/message/approval/activity/jenkins/git`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器。`exec.rs` 提供 `ExecOptions{approval_id, timeout, actor}` 并通过 tokio task-local 让模块内命令继承；`operation.rs` 是 git/jenkins 等非 SSH 操作共用策略门与审批流程；`approval.rs` 负责人工审批与活动记录 | domain、ports、tokio、directories、tracing |
+| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却）、`MessageStore`（消息中心持久化与分页）、`ApprovalStore`（人工审批单）、`ActivityStore`（执行活动记录）、`JenkinsStore`（服务器/任务缓存）、`GitRepoStore`（本地仓库登记/拉取状态） | sqlx(sqlite, runtime-tokio) |
 | `crates/adapter-vault` | `adapter_vault` | `FileVault`：`vault.bin` 加解密，主密钥由 `keyring` 托管；每次读写获取跨进程文件锁 `vault.lock` 并从磁盘重载，避免桌面端与 CLI 并发写入丢更新 | chacha20poly1305、keyring、rand、base64 |
-| `crates/adapter-policy` | `adapter_policy` | `TomlPolicy`：内置规则 + `policy.toml` 自定义规则；命令视图归一化（去引号/转义、`$IFS`、分隔符拆分、包装器剥离、嵌套 shell 递归、路径 basename） | regex、toml |
+| `crates/adapter-policy` | `adapter_policy` | `TomlPolicy`：主机命令内置规则 + `policy.toml` 自定义规则（命令视图归一化：去引号/转义、`$IFS`、分隔符拆分、包装器剥离、嵌套 shell 递归、路径 basename）；另有独立操作规则族（`builtin_operation_rules` + `[[operation_rules]]`，按 `operation` 区分 `git`/`jenkins`） | regex、toml |
+| `crates/adapter-jenkins` | `adapter_jenkins` | `HttpJenkins`：Jenkins JSON API（Basic username+API token，可选跳过 TLS 校验），根/文件夹任务递归展平，最近构建解析参数/lastBuiltRevision/changeSet/触发人 | reqwest、serde_json |
+| `crates/adapter-git` | `adapter_git` | `SystemGit`：调用系统 `git -C <path>`（`GIT_TERMINAL_PROMPT=0`）：状态、fetch --prune、干净分支 fast-forward、解析/切换 detached commit、最近提交 | tokio |
 | `crates/adapter-ssh` | `adapter_ssh` | `SshClient`：russh 连接/认证/exec/PTY shell；`check_server_key` 回调 `HostKeyVerifier` | russh 0.66（ring 后端）、tokio |
 | `crates/adapter-cloud-common` | `cloud_common` | HTTP 客户端、RFC3986 编码、SHA/HMAC/base64 工具 | reqwest(rustls)、hmac、sha2、sha1、hex |
 | `crates/adapter-cloud-aliyun` | `adapter_cloud_aliyun` | `AliyunCloud`：RPC HMAC-SHA1；ECS DescribeInstances/DescribeRegions + BSS QueryAccountBill | reqwest、serde_json、uuid |
@@ -49,7 +51,7 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 | `crates/adapter-notify` | `adapter_notify` | `WebhookNotifier`（JSON + HMAC-SHA256 签名头）、`FeishuNotifier`（文本消息 + 可选 timestamp/sign 签名校验） | reqwest、serde_json、hex |
 | `crates/bootstrap` | `bootstrap` | 数据目录定位、目录初始化、装配 `App` | 上述全部 + directories |
 | `crates/cli` | 二进制 `mediterranean` | clap 命令解析、JSON 信封（含 `hint` / `retryable` / `details`）、退出码、TTY 提示、自描述 manifest 生成、主题指南 `guide`、实时上下文 `context`、AI 接入物生成 `agent setup/check/print/bootstrap`、人工审批 `approval`、活动记录 `activity`、密钥 stdin 输入 | clap、serde_json、directories |
-| `desktop/src-tauri` | `mediterranean_desktop_lib` | Tauri 命令（消息中心持久化、待审批队列 `list_pending_approvals`/`respond_approval`、活动记录 `list_activity`）、会话管理、确认弹窗桥接、事件通道转发；集成 tauri-plugin-updater / tauri-plugin-process | tauri 2、tauri-plugin-updater 2、tauri-plugin-process 2 |
+| `desktop/src-tauri` | `mediterranean_desktop_lib` | Tauri 命令（消息中心持久化、待审批队列 `list_pending_approvals`/`respond_approval`、活动记录 `list_activity`、Jenkins 服务器/同步/任务/构建、Git 仓库登记/状态/日志/fetch/switch，后台每 5 分钟 Git fetch/fast-forward 并广播 `git-sync-result`）、会话管理、确认弹窗桥接、事件通道转发；集成 tauri-plugin-updater / tauri-plugin-process | tauri 2、tauri-plugin-updater 2、tauri-plugin-process 2 |
 
 ## 3. 核心流程
 
@@ -213,7 +215,7 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 | `toolbox/` | 工具箱面板：`common.tsx`（模块调用/路径/格式化/ErrorBox 等共享原语）、`OverviewPanel.tsx`、`LogsPanel.tsx`、`FilesPanel.tsx`、`ArthasPanel.tsx`；`Toolbox.tsx` 仅保留容器与标签切换 |
 | `shell/` | `WindowControls.tsx` 无边框窗口最小化/最大化/关闭控制；`updater.ts` 启动自动更新流程 |
 | `lib/` | `format.ts` 共享格式化（时间/速率/容量/脱敏/解析），`ui.ts` 共享表单与按钮样式常量 |
-| `AlertsView.tsx` / `ActivityView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、执行记录（CLI/AI/桌面端操作、策略拦截、审批记录，5 秒自动刷新）、工具箱容器、代码块与终端输出高亮（`App.tsx` 保留为共享工作台状态的总编排，不再继续拆） |
+| `AlertsView.tsx` / `ActivityView.tsx` / `ReleaseView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、执行记录（CLI/AI/桌面端操作、策略拦截、审批记录，5 秒自动刷新）、发版与代码（Jenkins 任务/构建 + 本地仓库状态/日志/切换版本，监听后台 `git-sync-result` 刷新并报错）、工具箱容器、代码块与终端输出高亮（`App.tsx` 保留为共享工作台状态的总编排，不再继续拆） |
 
 **消息中心契约（所有页面统一遵守）**：
 - 发送：页面使用 `useMessageNotifier()` 获取稳定 `notify(input: NotifyInput)`；避免订阅消息列表导致页面重渲染。
@@ -227,6 +229,17 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 - 单页纵向流向 + 自动适宽缩放；节点卡片 `React.memo`，选中切换只重渲染受影响卡片；概览图滚动状态内聚在 `Minimap` 内并用 rAF 节流，避免滚动触发整页重渲染。
 - 节点详情为悬浮面板，不改变画布布局宽度；缩放/全屏与图例/筛选为半透明悬浮控件，悬停/操作恢复不透明；`Ctrl+滚轮`放大以鼠标焦点为中心、缩小保持居中。
 
+### 3.10 Jenkins、本地 Git 与操作策略门（v1.2.0）
+
+- **Jenkins**：`adapter-jenkins`（`HttpJenkins`）实现 `ports::JenkinsApi`（`test_connection` / `list_jobs` / `list_builds` / `get_build`），Basic 认证（用户名 + API Token，Token 存 vault `jenkins:<id>:token`，`verify_tls=false` 时 `danger_accept_invalid_certs`）。根 API 用 `tree` 一次取任务及 `lastBuild/lastSuccessfulBuild/lastFailedBuild` 摘要（文件夹任务递归展平）；构建详情解析 `lastBuiltRevision.SHA1`、参数、`changeSet`、触发人，`commit_sha` 回退顺序为 lastBuiltRevision → 提交类参数（如 `GIT_COMMIT`）→ changeSet 首条；都没有则报 `invalid_input`，不猜测。
+- **任务解析**：`domain::split_job_name` 按已知环境后缀（`hw-prod/hw-test/prod/uat/test/dev`，最长优先）拆分 `<service>-<env>`；`App::sync_jenkins` 缓存任务摘要到 `jenkins_jobs`（`replace_jenkins_jobs` 按服务器整体替换）；`App::resolve_last_success(service, env)` 取 `lastSuccessfulBuild` 的真实构建详情得到 `commit_sha`。
+- **本地 Git**：`adapter-git`（`SystemGit`）实现 `ports::GitOps`，调用系统 `git -C <path>`（`GIT_TERMINAL_PROMPT=0`、180s 超时）：`validate_repo`、`status`（branch/head/subject/detached/dirty/untracked/changes）、`fetch --prune`、`sync`（fetch 后仅当在分支上、工作区无已跟踪修改且有 upstream 时 `merge --ff-only @{u}`；detached/dirty/无 upstream 只 fetch 并在 `note` 说明）、`resolve_commit`、`switch_detach`（`checkout --detach <sha>`；dirty 且无 `discard` 返回错误，`discard` 先 `reset --hard HEAD`，未跟踪文件保留）、`log`。
+- **切换版本**：`App::switch_git_repo` 先解析目标 commit（`--rev` 或 `--env` → Jenkins 最后成功 commit），生成规范操作文本 `git switch --repo <repo> --rev <完整SHA>[ --discard]`；`--dry-run` 只返回结果不切换不审批；否则经操作策略门 + 审批 broker 后才调用 `git_ops.switch_detach`，成功后活动记录 `git_switch`（失败 `git_switch_failed`）。`--env` 的审批绑定解析时的完整 SHA，上游发布变化后需重新获取审批。
+- **操作策略门（`application/src/operation.rs`）**：`App::authorize_operation(operation, target, command, &OperationOptions)` 复用 `PolicyEngine` 与审批 broker，但使用独立的操作规则族（`domain::OperationRule { id, operation, description, pattern, effect }`；`builtin_operation_rules` + `policy.toml` `[[operation_rules]]`）。同一 deny-first/首个 require_confirm 语义；`AppError::ConfirmationRequired.target` 统一承载目标（主机名/repo 名），CLI 退出码 3 的 `details` 同时给 `target` 与兼容字段 `host`。内置规则：`git` — `confirm-git-discard`（`--discard`，优先）、`confirm-git-switch`（`git switch`）、`deny-git-force-remote`（force/mirror/delete push）；`jenkins` — `confirm-jenkins-trigger`（预留 trigger/rebuild/stop）、`deny-jenkins-delete`。`OperationOptions{approval_id, actor, human_approved}`：仅桌面端在用户点击确认后使用 `human_approved=true`（deny 仍生效），CLI/AI 调用从不置位。`git fetch` 为只读远端元数据，不经审批。
+- **后台拉取**：桌面端 `setup` 启动后台 tokio 任务：启动 15 秒后首次执行、之后每 5 分钟调用 `App::background_sync_git()`（对所有登记仓库 `sync`），结果通过 Tauri 事件 `git-sync-result` 广播，`ReleaseView` 刷新状态并把失败写入消息中心（key=`git-sync-failed-<repos>`，可静默）。
+- **桌面命令**：`list_jenkins_servers/add_jenkins_server/remove_jenkins_server/test_jenkins_server/sync_jenkins/list_jenkins_jobs/jenkins_job_builds/jenkins_last_success`、`list_git_repos/add_git_repo/remove_git_repo/fetch_git_repos/git_repo_log/switch_git_repo`；`ReleaseView.tsx` 提供 Jenkins 发布面板与本地代码仓库面板（状态、fetch、日志、切换版本预演+确认弹窗）。
+- **CLI**：`jenkins server add|list|remove|test`、`jenkins sync|jobs|builds|last-success`、`git repo add|list|remove`、`git status|fetch|log|switch [--rev|--env] [--discard] [--dry-run] [--approval]`；`policy list` 同时输出 `operation_rules`；`context` 增加 `jenkins_servers`、`git_repos` 与计数；新增 guide 主题 `jenkins`、`git`（`AGENT_DOC_VERSION` 升至 2）。
+
 ## 4. 数据与安全
 
 ### 4.1 数据目录
@@ -238,7 +251,9 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
   - `known_hosts(host, port, fingerprint, updated_at, PK(host,port))`。
 - `messages(id PK, dedup_key, level, title, summary, content, page, page_id, created_at(Unix ms), is_read, muteable, interactive, actions_json)`：消息中心历史；索引 `idx_messages_created(created_at DESC, id DESC)`、`idx_messages_key(dedup_key)`；按 `created_at DESC, rowid DESC` 倒序分页。
 - `approvals(id PK, kind, target, command, rule_id, reason, status, created_at, expires_at, decided_at, decided_via, consumed_at)`：非交互调用的人工审批请求（Unix ms）；索引 `idx_approvals_status(status, created_at DESC)`；`status ∈ pending|approved|denied|consumed`。
-- `activity(id AUTOINCREMENT PK, ts, actor, kind, target, command, ok, exit_code, summary)`：CLI/桌面端执行与策略/确认活动记录（Unix ms）；索引 `idx_activity_ts(ts DESC, id DESC)`。
+- `activity(id AUTOINCREMENT PK, ts, actor, kind, target, command, ok, exit_code, summary)`：CLI/桌面端执行与策略/确认活动记录（Unix ms）；索引 `idx_activity_ts(ts DESC, id DESC)`；v1.2.0 起还记录 `git_fetch`/`git_fetch_failed`/`git_switch`/`git_switch_failed` 与非 SSH 操作的 `policy_denied`/`confirmation_*`。
+- `jenkins_servers(id PK, name UNIQUE, url, username, verify_tls, created_at)` + `jenkins_jobs(id PK, server_id, name, full_name, url, color, service, environment, last_build_number, last_build_result, last_success_number, last_success_time, last_success_duration_ms, last_failure_number, last_failure_time, last_duration_ms, synced_at, UNIQUE(server_id, name))`，索引 `(server_id, service, environment)`；Token 在 vault（`jenkins:<id>:token`），不入库。
+- `git_repos(id PK, name UNIQUE, path, service, remote, created_at, last_fetch_at, last_fetch_ok, last_fetch_error)`；只登记路径，不存储/修改远端凭据（由系统 git 管理）。
 - `vault.bin`：`24B nonce || XChaCha20-Poly1305(JSON map<string,string>)`；写入临时文件（带 pid）后原子替换；每次读写先获取跨进程独占锁 `vault.lock` 并从磁盘重载。
 - `policy.toml`：自定义规则（首次启动写入模板）。
 - 主密钥：`keyring` 服务名 `Mediterranean` / 用户名 `vault-master-key`；无钥匙串时降级 `master.key`。
@@ -250,8 +265,9 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 - 顶层：`schema_version`、`name`、`version`、`agent_doc_version`、`description`、`usage`、`conventions`（JSON 标志、审批流程、发现入口、错误信封）、`output_envelope`（`error{code,message,hint?,retryable,details?}`）、`exit_codes`、`risk_levels`、`guides[{topic,summary}]`、`commands`、`modules`。
 - 每个节点：`path`、`summary`、`risk`（low/medium/high）、`args[{...,sensitive}]`（参数名含 password/passphrase/secret/token 时标 `sensitive: true`）、`subcommands`、`side_effect`、`idempotent`、`confirmation_mode`（`none|policy_gate|human_only`）、`requires_human_confirmation`；主要命令附 `examples`、`data_schema`、`notes`。`exec` / `module run` 标记 `requires_policy_gate` 与 `requires_host_key_trust`。
 - 保证「实际命令 = 自描述」不漂移。
-- `mediterranean guide [topic]`：9 个内置主题（overview/exec/hosts/modules/cloud/registry/alerts/approvals/agent），由 `include_str!` 内置在二进制中，与版本一致；`--json` 时包装为 `{topic, content, version, agent_doc_version}`。
-- `mediterranean --json context`：实时状态摘要（版本、数据目录、主机（不含凭据）、各类资源数量、API 密钥/策略规则数量、待审批请求、agent 状态）；事实不放进注入的记忆，避免过期。
+- `mediterranean guide [topic]`：11 个内置主题（overview/exec/hosts/modules/cloud/registry/alerts/approvals/agent/jenkins/git），由 `include_str!` 内置在二进制中，与版本一致；`--json` 时包装为 `{topic, content, version, agent_doc_version}`。
+- `mediterranean --json context`：实时状态摘要（版本、数据目录、主机（不含凭据）、Jenkins 服务器名称/URL、登记的 Git 仓库、各类资源数量、策略规则/操作规则数量、待审批请求、agent 状态）；事实不放进注入的记忆，避免过期。
+- 操作规则：`policy list` 的 `operation_rules` 暴露 `git`/`jenkins` 规则族；`git switch` 节点标记 `requires_policy_gate` 与 `operation_policy: "git"`。
 - `mediterranean agent ...`：`setup`（按 target/scope 幂等写入技能、带标记规则块、记忆指针与 `state.json`，`--dry-run` 只预览）、`check`（返回 `installed/stale/cli_changed/missing_files/command`，`stale` 仅在模板版本变化或文件缺失时为真）、`print --kind`、`bootstrap`。
 - 引导页 `agent/bootstrap.md`（仓库根 `agent/`，同时内置到 `mediterranean agent bootstrap`）：只负责「检查/通过 `agent/install.ps1` 一键安装（含 PATH）→ 运行 agent setup → 校验（含 `on_path`）」，不写死版本号，靠 release 稳定别名（`mediterranean-cli-x64-windows.zip`）与 GitHub latest API 解析最新版本。
 - 一键安装脚本 `agent/install.ps1`（Windows PowerShell）：解析最新 release → 下载并校验 `SHA256SUMS.txt` → 解压到 `%LOCALAPPDATA%\Mediterranean\bin` → 写入用户级 PATH → 自动执行 `agent setup`（`--target` 默认按已有 `~/.claude`/`~/.cursor`/`~/.codex` 自动检测）与 `agent check`。
@@ -367,8 +383,13 @@ python3 test/publish_release.py --notes-file release-notes/v1.1.0.md
 - **Notifier**：通用 webhook + 飞书机器人（签名校验），规则匹配与冷却去重；后续可增加静默时段/重试/升级。
 - **TrafficSource**：当前架构流量来源为 SSH 主机 `runtime-snapshot` 的 established TCP 套接字采样（`ss -Htinp` + `/proc` 计数差分），后续可接 VPC Flow Log 或云厂商监控。
 
-## 9. 状态与已知限制（v1.1.0）
+## 9. 状态与已知限制（v1.2.0）
 
+- **Jenkins 与本地 Git（v1.2.0）**：
+  - 新增 `adapter-jenkins`、`adapter-git` 两个 adapter crate 与 `JenkinsApi/JenkinsStore`、`GitOps/GitRepoStore` 端口；`application::{jenkins,git,operation}` 用例；`jenkins_servers/jenkins_jobs/git_repos` 表；`ReleaseView` 桌面页面；CLI `jenkins`/`git` 命令、`guide jenkins/git`、manifest 语义与示例；`AGENT_DOC_VERSION=2`。
+  - 操作策略门：`PolicyEngine` 增加 `evaluate_operation`/`operation_rules`（与主机命令规则分族，`policy.toml` 支持 `[[operation_rules]]`）；`git switch`/`--discard` 走共享审批 broker（kind=`git`、target=仓库名、command=规范文本含完整 SHA、一次性）；桌面端操作在 UI 预演+确认后以 `human_approved` 执行（deny 仍生效）。
+  - 后台任务：桌面端每 5 分钟对所有登记仓库 fetch（干净分支且配置 upstream 时 `merge --ff-only`；detached/dirty 只 fetch），失败进消息中心。
+  - 任务与环境解析目前按 `<service>-<env>` 后缀约定（`hw-prod/hw-test/prod/uat/test/dev`），其他命名规则的任务 `environment` 为空，需按约定改名或后续增加显式映射配置；Jenkins 仅支持用户名 + API Token Basic 认证与 JSON API，仅实现查询与“最后成功构建→commit”，尚未实现触发构建/回滚；构建未记录 git 信息时无法解析提交（明确报错）；git 仅支持已存在的本地仓库（不负责 clone），切换固定为 detached HEAD；`--discard` 仅丢弃已跟踪修改、保留未跟踪文件；后台拉取仅在桌面程序运行期间生效；`resolve_last_success` 依赖已同步的任务缓存（先 `jenkins sync`）。
 - **AI 开箱即用与审批（v1.1.0）**：
   - 新增 `agent bootstrap.md`（仓库 `agent/`）+ `mediterranean agent setup/check/print/bootstrap`：按 target（claude/cursor/codex/generic）与 scope（user/project）生成技能、带标记幂等规则块、记忆指针与 `state.json`；`agent check` 用 `agent_doc_version` 判断注入物是否过期，CLI 小版本升级不会误报。
   - 新增 `guide [topic]`（9 个内置主题）、`context`（实时状态摘要）、manifest 语义增强（`side_effect/idempotent/confirmation_mode/examples/data_schema/notes`、参数 `sensitive`、`guides`、`agent_doc_version`）、错误信封扩展（`hint/retryable/details`）。

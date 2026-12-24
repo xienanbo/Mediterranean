@@ -18,13 +18,18 @@ pub enum AppError {
     Cloud(String),
     #[error("notify error: {0}")]
     Notify(String),
+    #[error("git error: {0}")]
+    Git(String),
+    #[error("jenkins error: {0}")]
+    Jenkins(String),
     #[error("denied by policy ({rule_id}): {reason}")]
     PolicyDenied { rule_id: String, reason: String },
     #[error("confirmation required ({rule_id}): {reason}")]
     ConfirmationRequired {
         rule_id: String,
         reason: String,
-        host: String,
+        /// Target of the operation: host name for `exec`, repo name for git, ...
+        target: String,
         command: String,
         approval_id: Option<String>,
     },
@@ -49,6 +54,8 @@ impl From<PortError> for AppError {
             PortError::Policy(m) => AppError::Internal(format!("policy: {m}")),
             PortError::Cloud(m) => AppError::Cloud(m),
             PortError::Notify(m) => AppError::Notify(m),
+            PortError::Git(m) => AppError::Git(m),
+            PortError::Jenkins(m) => AppError::Jenkins(m),
             PortError::Io(m) => AppError::Internal(m),
         }
     }

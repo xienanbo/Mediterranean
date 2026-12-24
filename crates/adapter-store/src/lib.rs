@@ -8,13 +8,14 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use domain::{
     ActivityRecord, AlertDelivery, AlertRecord, AlertRule, ApprovalRequest, AuthMethod,
-    CloudAccount, CloudCostItem, CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost,
-    MessageActionMeta, MessageCounts, MessageFilter, MessageLevel, MessageRecord,
-    NotificationChannel, RegistryConfig, RegistrySource, ServiceInstance,
+    CloudAccount, CloudCostItem, CloudCostRecord, CloudInstance, CloudResource, GitRepo, Host,
+    JenkinsJob, JenkinsServer, KnownHost, MessageActionMeta, MessageCounts, MessageFilter,
+    MessageLevel, MessageRecord, NotificationChannel, RegistryConfig, RegistrySource,
+    ServiceInstance,
 };
 use ports::{
-    ActivityStore, AlertStore, ApprovalStore, CloudStore, HostRepository, KnownHostsStore,
-    MessageStore, NewActivity, PortError, RegistryStore,
+    ActivityStore, AlertStore, ApprovalStore, CloudStore, GitRepoStore, HostRepository,
+    JenkinsStore, KnownHostsStore, MessageStore, NewActivity, PortError, RegistryStore,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
@@ -361,6 +362,68 @@ impl SqliteStore {
         .map_err(storage_err)?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity(ts DESC, id DESC)",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS jenkins_servers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                url TEXT NOT NULL,
+                username TEXT NOT NULL,
+                verify_tls INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS jenkins_jobs (
+                id TEXT PRIMARY KEY,
+                server_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                color TEXT,
+                service TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                last_build_number INTEGER,
+                last_build_result TEXT,
+                last_success_number INTEGER,
+                last_success_time INTEGER,
+                last_success_duration_ms INTEGER,
+                last_failure_number INTEGER,
+                last_failure_time INTEGER,
+                last_duration_ms INTEGER,
+                synced_at INTEGER NOT NULL,
+                UNIQUE(server_id, name)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_jenkins_jobs_server
+             ON jenkins_jobs(server_id, service, environment)",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS git_repos (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                path TEXT NOT NULL,
+                service TEXT NOT NULL,
+                remote TEXT NOT NULL DEFAULT 'origin',
+                created_at INTEGER NOT NULL,
+                last_fetch_at INTEGER,
+                last_fetch_ok INTEGER,
+                last_fetch_error TEXT
+            )",
         )
         .execute(&pool)
         .await
@@ -1771,6 +1834,281 @@ impl ActivityStore for SqliteStore {
             .await
             .map_err(storage_err)?;
         rows.iter().map(row_to_activity).collect()
+    }
+}
+
+fn row_to_jenkins_server(row: &sqlx::sqlite::SqliteRow) -> Result<JenkinsServer, PortError> {
+    Ok(JenkinsServer {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        url: row.try_get("url").map_err(storage_err)?,
+        username: row.try_get("username").map_err(storage_err)?,
+        verify_tls: row.try_get::<i64, _>("verify_tls").map_err(storage_err)? != 0,
+        created_at: row.try_get("created_at").map_err(storage_err)?,
+    })
+}
+
+fn row_to_jenkins_job(row: &sqlx::sqlite::SqliteRow) -> Result<JenkinsJob, PortError> {
+    Ok(JenkinsJob {
+        id: row.try_get("id").map_err(storage_err)?,
+        server_id: row.try_get("server_id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        full_name: row.try_get("full_name").map_err(storage_err)?,
+        url: row.try_get("url").map_err(storage_err)?,
+        color: row.try_get("color").map_err(storage_err)?,
+        service: row.try_get("service").map_err(storage_err)?,
+        environment: row.try_get("environment").map_err(storage_err)?,
+        last_build_number: row
+            .try_get::<Option<i64>, _>("last_build_number")
+            .map_err(storage_err)?
+            .map(|n| n as u32),
+        last_build_result: row.try_get("last_build_result").map_err(storage_err)?,
+        last_success_number: row
+            .try_get::<Option<i64>, _>("last_success_number")
+            .map_err(storage_err)?
+            .map(|n| n as u32),
+        last_success_time: row.try_get("last_success_time").map_err(storage_err)?,
+        last_success_duration_ms: row
+            .try_get("last_success_duration_ms")
+            .map_err(storage_err)?,
+        last_failure_number: row
+            .try_get::<Option<i64>, _>("last_failure_number")
+            .map_err(storage_err)?
+            .map(|n| n as u32),
+        last_failure_time: row.try_get("last_failure_time").map_err(storage_err)?,
+        last_duration_ms: row.try_get("last_duration_ms").map_err(storage_err)?,
+        synced_at: row.try_get("synced_at").map_err(storage_err)?,
+    })
+}
+
+#[async_trait]
+impl JenkinsStore for SqliteStore {
+    async fn save_jenkins_server(&self, server: &JenkinsServer) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO jenkins_servers (id, name, url, username, verify_tls, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name, url = excluded.url, username = excluded.username,
+               verify_tls = excluded.verify_tls",
+        )
+        .bind(&server.id)
+        .bind(&server.name)
+        .bind(&server.url)
+        .bind(&server.username)
+        .bind(if server.verify_tls { 1i64 } else { 0i64 })
+        .bind(server.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_jenkins_servers(&self) -> Result<Vec<JenkinsServer>, PortError> {
+        let rows = sqlx::query("SELECT * FROM jenkins_servers ORDER BY created_at ASC")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_jenkins_server).collect()
+    }
+
+    async fn get_jenkins_server(&self, reference: &str) -> Result<Option<JenkinsServer>, PortError> {
+        let row = sqlx::query(
+            "SELECT * FROM jenkins_servers WHERE id = ? OR lower(name) = lower(?) LIMIT 1",
+        )
+        .bind(reference)
+        .bind(reference)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        row.as_ref().map(row_to_jenkins_server).transpose()
+    }
+
+    async fn remove_jenkins_server(
+        &self,
+        reference: &str,
+    ) -> Result<Option<JenkinsServer>, PortError> {
+        let Some(server) = self.get_jenkins_server(reference).await? else {
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM jenkins_jobs WHERE server_id = ?")
+            .bind(&server.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        sqlx::query("DELETE FROM jenkins_servers WHERE id = ?")
+            .bind(&server.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(Some(server))
+    }
+
+    async fn replace_jenkins_jobs(
+        &self,
+        server_id: &str,
+        jobs: &[JenkinsJob],
+    ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query("DELETE FROM jenkins_jobs WHERE server_id = ?")
+            .bind(server_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        for job in jobs {
+            sqlx::query(
+                "INSERT INTO jenkins_jobs (
+                    id, server_id, name, full_name, url, color, service, environment,
+                    last_build_number, last_build_result, last_success_number, last_success_time,
+                    last_success_duration_ms, last_failure_number, last_failure_time,
+                    last_duration_ms, synced_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&job.id)
+            .bind(&job.server_id)
+            .bind(&job.name)
+            .bind(&job.full_name)
+            .bind(&job.url)
+            .bind(&job.color)
+            .bind(&job.service)
+            .bind(&job.environment)
+            .bind(job.last_build_number.map(|n| n as i64))
+            .bind(&job.last_build_result)
+            .bind(job.last_success_number.map(|n| n as i64))
+            .bind(job.last_success_time)
+            .bind(job.last_success_duration_ms)
+            .bind(job.last_failure_number.map(|n| n as i64))
+            .bind(job.last_failure_time)
+            .bind(job.last_duration_ms)
+            .bind(job.synced_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_jenkins_jobs(
+        &self,
+        server_id: Option<&str>,
+    ) -> Result<Vec<JenkinsJob>, PortError> {
+        let rows = match server_id {
+            Some(id) => {
+                sqlx::query(
+                    "SELECT * FROM jenkins_jobs WHERE server_id = ? ORDER BY service ASC, environment ASC, name ASC",
+                )
+                .bind(id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage_err)?
+            }
+            None => sqlx::query(
+                "SELECT * FROM jenkins_jobs ORDER BY service ASC, environment ASC, name ASC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?,
+        };
+        rows.iter().map(row_to_jenkins_job).collect()
+    }
+}
+
+fn row_to_git_repo(row: &sqlx::sqlite::SqliteRow) -> Result<GitRepo, PortError> {
+    Ok(GitRepo {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        path: row.try_get("path").map_err(storage_err)?,
+        service: row.try_get("service").map_err(storage_err)?,
+        remote: row.try_get("remote").map_err(storage_err)?,
+        created_at: row.try_get("created_at").map_err(storage_err)?,
+        last_fetch_at: row.try_get("last_fetch_at").map_err(storage_err)?,
+        last_fetch_ok: row
+            .try_get::<Option<i64>, _>("last_fetch_ok")
+            .map_err(storage_err)?
+            .map(|v| v != 0),
+        last_fetch_error: row.try_get("last_fetch_error").map_err(storage_err)?,
+    })
+}
+
+#[async_trait]
+impl GitRepoStore for SqliteStore {
+    async fn save_git_repo(&self, repo: &GitRepo) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO git_repos (
+                id, name, path, service, remote, created_at, last_fetch_at, last_fetch_ok, last_fetch_error
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name, path = excluded.path, service = excluded.service,
+               remote = excluded.remote",
+        )
+        .bind(&repo.id)
+        .bind(&repo.name)
+        .bind(&repo.path)
+        .bind(&repo.service)
+        .bind(&repo.remote)
+        .bind(repo.created_at)
+        .bind(repo.last_fetch_at)
+        .bind(repo.last_fetch_ok.map(|v| if v { 1i64 } else { 0i64 }))
+        .bind(&repo.last_fetch_error)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_git_repos(&self) -> Result<Vec<GitRepo>, PortError> {
+        let rows = sqlx::query("SELECT * FROM git_repos ORDER BY name ASC")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_git_repo).collect()
+    }
+
+    async fn get_git_repo(&self, reference: &str) -> Result<Option<GitRepo>, PortError> {
+        let row = sqlx::query(
+            "SELECT * FROM git_repos WHERE id = ? OR lower(name) = lower(?) OR lower(service) = lower(?) LIMIT 1",
+        )
+        .bind(reference)
+        .bind(reference)
+        .bind(reference)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        row.as_ref().map(row_to_git_repo).transpose()
+    }
+
+    async fn remove_git_repo(&self, reference: &str) -> Result<Option<GitRepo>, PortError> {
+        let Some(repo) = self.get_git_repo(reference).await? else {
+            return Ok(None);
+        };
+        sqlx::query("DELETE FROM git_repos WHERE id = ?")
+            .bind(&repo.id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(Some(repo))
+    }
+
+    async fn update_git_fetch_state(
+        &self,
+        id: &str,
+        fetched_at: i64,
+        ok: bool,
+        error: Option<&str>,
+    ) -> Result<(), PortError> {
+        sqlx::query(
+            "UPDATE git_repos SET last_fetch_at = ?, last_fetch_ok = ?, last_fetch_error = ? WHERE id = ?",
+        )
+        .bind(fetched_at)
+        .bind(if ok { 1i64 } else { 0i64 })
+        .bind(error)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
     }
 }
 

@@ -22,6 +22,10 @@ const KIND_LABELS: Record<string, string> = {
   confirmation_required: "等待确认",
   confirmation_denied: "用户拒绝",
   approval_invalid: "审批无效",
+  git_fetch: "Git 拉取",
+  git_fetch_failed: "Git 拉取失败",
+  git_switch: "Git 切换版本",
+  git_switch_failed: "Git 切换失败",
 };
 
 const ACTOR_LABELS: Record<string, string> = {

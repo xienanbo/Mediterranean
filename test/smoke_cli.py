@@ -16,10 +16,12 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA = ROOT / "test" / "tmp" / "smoke-data"
@@ -43,8 +45,113 @@ class Capture:
             return [r for r in self.records if r["path"] == path]
 
 
+JENKINS_USER = "ci"
+JENKINS_TOKEN = "secret-token"
+JENKINS_COMMIT_SHA = ""
+
+
 class CaptureHandler(BaseHTTPRequestHandler):
     capture = None
+    jenkins_requests = []
+
+    def send_json(self, payload, extra_headers=None):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith("/jenkins"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        auth = self.headers.get("Authorization", "")
+        expected = "Basic " + base64.b64encode(f"{JENKINS_USER}:{JENKINS_TOKEN}".encode()).decode()
+        if auth != expected:
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.jenkins_requests.append(parsed.path)
+        tree = parse_qs(parsed.query).get("tree", [""])[0]
+        ts = 1700000000000
+        job_base = "http://127.0.0.1:18080/jenkins/job/"
+        if parsed.path == "/jenkins/api/json":
+            if "mode,nodeName" in tree:
+                self.send_json({"mode": "NORMAL", "nodeName": ""}, {"X-Jenkins": "2.440.1"})
+                return
+            self.send_json({
+                "jobs": [
+                    {
+                        "name": "gateway-dev", "fullName": "gateway-dev",
+                        "url": job_base + "gateway-dev/", "color": "blue",
+                        "lastBuild": {"number": 78, "result": "SUCCESS", "timestamp": ts, "duration": 72000},
+                        "lastSuccessfulBuild": {"number": 78, "result": "SUCCESS", "timestamp": ts, "duration": 72000},
+                        "lastFailedBuild": {"number": 77, "result": "FAILURE", "timestamp": ts - 1000, "duration": 60000},
+                    },
+                    {
+                        "name": "gateway-test", "fullName": "gateway-test",
+                        "url": job_base + "gateway-test/", "color": "blue",
+                        "lastSuccessfulBuild": {"number": 56, "result": "SUCCESS", "timestamp": ts, "duration": 83000},
+                    },
+                ]
+            })
+            return
+        if parsed.path == "/jenkins/job/gateway-dev/api/json":
+            commit = JENKINS_COMMIT_SHA
+            self.send_json({
+                "builds": [
+                    {
+                        "number": 78, "result": "SUCCESS", "building": False,
+                        "timestamp": ts, "duration": 72000,
+                        "url": job_base + "gateway-dev/78/",
+                        "actions": [
+                            {"parameters": [{"name": "BRANCH", "value": "main"}]},
+                            {"lastBuiltRevision": {"SHA1": commit, "branch": [{"name": "refs/remotes/origin/main"}]}},
+                            {"causes": [{"userName": "alice"}]},
+                        ],
+                        "changeSet": {"items": [{"commitId": commit, "author": {"fullName": "Alice"}, "msg": "release"}]},
+                    },
+                    {
+                        "number": 77, "result": "FAILURE", "building": False,
+                        "timestamp": ts - 1000, "duration": 60000,
+                        "url": job_base + "gateway-dev/77/",
+                        "actions": [],
+                        "changeSet": {"items": []},
+                    },
+                ]
+            })
+            return
+        if parsed.path == "/jenkins/job/gateway-dev/78/api/json":
+            commit = JENKINS_COMMIT_SHA
+            self.send_json({
+                "number": 78, "result": "SUCCESS", "building": False,
+                "timestamp": ts, "duration": 72000,
+                "url": job_base + "gateway-dev/78/",
+                "actions": [
+                    {"parameters": [{"name": "BRANCH", "value": "main"}]},
+                    {"lastBuiltRevision": {"SHA1": commit, "branch": [{"name": "refs/remotes/origin/main"}]}},
+                    {"causes": [{"userName": "alice"}]},
+                ],
+                "changeSet": {"items": [{"commitId": commit, "author": {"fullName": "Alice"}, "msg": "release"}]},
+            })
+            return
+        if parsed.path == "/jenkins/job/gateway-test/56/api/json":
+            commit = JENKINS_COMMIT_SHA
+            self.send_json({
+                "number": 56, "result": "SUCCESS", "building": False,
+                "timestamp": ts, "duration": 83000,
+                "url": job_base + "gateway-test/56/",
+                "actions": [{"lastBuiltRevision": {"SHA1": commit}}],
+                "changeSet": {"items": []},
+            })
+            return
+        self.send_response(404)
+        self.end_headers()
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -128,6 +235,52 @@ def main():
         capture_output=True,
     )
 
+    # Local git repository + bare remote used by the Jenkins/Git integration tests.
+    global JENKINS_COMMIT_SHA
+    git_exe = shutil.which("git")
+    expect(git_exe, "git executable not found")
+    git_repo = ROOT / "test" / "tmp" / "smoke-git-repo"
+    git_remote = ROOT / "test" / "tmp" / "smoke-git-remote.git"
+    for path in (git_repo, git_remote):
+        if path.exists():
+            for root_dir, _dirs, files in os.walk(path):
+                for name in files:
+                    try:
+                        os.chmod(os.path.join(root_dir, name), stat.S_IWRITE)
+                    except OSError:
+                        pass
+            shutil.rmtree(path)
+
+    def git_run(cwd, *args):
+        result = subprocess.run(
+            [git_exe, "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        expect(result.returncode == 0, f"git {' '.join(args)} failed: {result.stderr}")
+        return result.stdout.strip()
+
+    git_remote.mkdir(parents=True)
+    git_run(git_remote, "init", "--bare", "-b", "main")
+    git_repo.mkdir(parents=True)
+    git_run(git_repo, "init", "-b", "main")
+    git_run(git_repo, "config", "user.email", "smoke@example.com")
+    git_run(git_repo, "config", "user.name", "Smoke")
+    (git_repo / "a.txt").write_text("one\n", encoding="utf-8")
+    git_run(git_repo, "add", "a.txt")
+    git_run(git_repo, "commit", "-m", "release 1")
+    GIT_SHA_A = git_run(git_repo, "rev-parse", "HEAD")
+    git_run(git_repo, "remote", "add", "origin", str(git_remote))
+    git_run(git_repo, "push", "-u", "origin", "main")
+    (git_repo / "b.txt").write_text("two\n", encoding="utf-8")
+    git_run(git_repo, "add", "b.txt")
+    git_run(git_repo, "commit", "-m", "latest dev")
+    GIT_SHA_B = git_run(git_repo, "rev-parse", "HEAD")
+    git_run(git_repo, "push")
+    JENKINS_COMMIT_SHA = GIT_SHA_A
+
     capture = Capture()
     CaptureHandler.capture = capture
     httpd = ThreadingHTTPServer(("127.0.0.1", 18080), CaptureHandler)
@@ -157,12 +310,15 @@ def main():
         paths = [c["path"] for c in manifest["commands"]]
         expect("exec" in paths and "host" in paths, f"manifest commands: {paths}")
         expect(
-            {"guide", "context", "agent", "approval", "activity"} <= set(paths),
+            {"guide", "context", "agent", "approval", "activity", "jenkins", "git"} <= set(paths),
             f"manifest AI/approval commands: {paths}",
         )
         expect(manifest.get("agent_doc_version"), "manifest agent_doc_version")
         expect(
-            manifest.get("guides") and any(g["topic"] == "exec" for g in manifest["guides"]),
+            manifest.get("guides")
+            and any(g["topic"] == "exec" for g in manifest["guides"])
+            and any(g["topic"] == "jenkins" for g in manifest["guides"])
+            and any(g["topic"] == "git" for g in manifest["guides"]),
             manifest.get("guides"),
         )
         exec_node = next(c for c in manifest["commands"] if c["path"] == "exec")
@@ -980,6 +1136,178 @@ Host wildcard-*
             and body["data"]["added"] == []
             and any(s["reason"] == "host name already exists" for s in body["data"]["skipped"]),
             f"second import: {body}",
+        )
+
+        # 8. Jenkins + Git integration (mock Jenkins HTTP API + temp local git repo)
+        rc, body = run_stdin(
+            binary,
+            JENKINS_TOKEN + "\n",
+            "jenkins", "server", "add",
+            "--name", "default",
+            "--url", "http://127.0.0.1:18080/jenkins",
+            "--username", JENKINS_USER,
+            "--token-stdin",
+        )
+        expect(
+            rc == 0 and body["ok"] and JENKINS_TOKEN not in json.dumps(body),
+            f"jenkins server add: {rc} {body}",
+        )
+        rc, body = run(binary, "jenkins", "server", "list")
+        expect(
+            rc == 0 and len(body["data"]["servers"]) == 1
+            and body["data"]["servers"][0]["name"] == "default"
+            and JENKINS_TOKEN not in json.dumps(body),
+            f"jenkins server list: {body}",
+        )
+        rc, body = run(binary, "jenkins", "server", "test", "default")
+        expect(
+            rc == 0 and "Jenkins 2.440.1" in body["data"]["result"],
+            f"jenkins server test: {rc} {body}",
+        )
+        rc, body = run(binary, "jenkins", "sync")
+        expect(
+            rc == 0 and body["data"]["total_jobs"] == 2,
+            f"jenkins sync: {rc} {body}",
+        )
+        rc, body = run(binary, "jenkins", "jobs", "--env", "dev")
+        jobs = body["data"]["jobs"]
+        expect(
+            rc == 0 and len(jobs) == 1
+            and jobs[0]["name"] == "gateway-dev"
+            and jobs[0]["service"] == "gateway"
+            and jobs[0]["environment"] == "dev"
+            and jobs[0]["last_success_number"] == 78,
+            f"jenkins jobs env filter: {body}",
+        )
+        rc, body = run(binary, "jenkins", "jobs", "--service", "gateway")
+        expect(rc == 0 and len(body["data"]["jobs"]) == 2, f"jenkins jobs service filter: {body}")
+        rc, body = run(binary, "jenkins", "builds", "gateway-dev", "--limit", "5")
+        builds = body["data"]["builds"]
+        expect(
+            rc == 0 and len(builds) == 2
+            and builds[0]["number"] == 78
+            and builds[0]["commit_sha"] == GIT_SHA_A
+            and builds[0]["parameters"].get("BRANCH") == "main"
+            and builds[0]["triggered_by"] == "alice"
+            and builds[1]["result"] == "FAILURE",
+            f"jenkins builds: {rc} {body}",
+        )
+        rc, body = run(binary, "jenkins", "last-success", "--service", "gateway", "--env", "dev")
+        expect(
+            rc == 0 and body["data"]["commit_sha"] == GIT_SHA_A
+            and body["data"]["job"]["name"] == "gateway-dev"
+            and body["data"]["build"]["number"] == 78,
+            f"jenkins last-success: {rc} {body}",
+        )
+        rc, body = run(binary, "jenkins", "last-success", "--job", "gateway-test")
+        expect(rc == 0 and body["data"]["build"]["number"] == 56, f"jenkins last-success job: {body}")
+        rc, body = run(binary, "policy", "list")
+        op_ids = {rule["id"] for rule in body["data"].get("operation_rules", [])}
+        expect(
+            rc == 0 and {"confirm-git-switch", "confirm-git-discard"} <= op_ids
+            and any(rule["id"] == "confirm-rm" for rule in body["data"]["rules"]),
+            f"policy list operation rules: {rc} {body}",
+        )
+
+        rc, body = run(
+            binary, "git", "repo", "add",
+            "--name", "gateway", "--path", str(git_repo), "--service", "gateway",
+        )
+        expect(rc == 0 and body["ok"] and body["data"]["name"] == "gateway", f"git repo add: {rc} {body}")
+        rc, body = run(binary, "git", "status", "--repo", "gateway")
+        status = body["data"]["status"]
+        expect(
+            rc == 0 and status["branch"] == "main" and status["head"] == GIT_SHA_B
+            and status["dirty"] is False,
+            f"git status: {rc} {body}",
+        )
+        rc, body = run(binary, "git", "log", "--repo", "gateway", "--limit", "2")
+        expect(
+            rc == 0 and len(body["data"]["commits"]) == 2
+            and body["data"]["commits"][0]["hash"] == GIT_SHA_B,
+            f"git log: {rc} {body}",
+        )
+        rc, body = run(binary, "git", "fetch", "--repo", "gateway")
+        expect(rc == 0 and body["data"]["reports"][0]["ok"] is True, f"git fetch: {rc} {body}")
+
+        # Dry-run resolves the Jenkins last-success commit without switching.
+        rc, body = run(binary, "git", "switch", "--repo", "gateway", "--env", "dev", "--dry-run")
+        expect(
+            rc == 0 and body["data"]["new_head"] == GIT_SHA_A
+            and body["data"]["source"] == "jenkins"
+            and body["data"]["job_name"] == "gateway-dev"
+            and body["data"]["build_number"] == 78
+            and body["data"]["dry_run"] is True,
+            f"git switch dry-run: {rc} {body}",
+        )
+        expect(git_run(git_repo, "rev-parse", "HEAD") == GIT_SHA_B, "dry-run must not move HEAD")
+
+        # Non-interactive switch requires human approval (exit 3).
+        rc, body = run(binary, "git", "switch", "--repo", "gateway", "--env", "dev")
+        expect(
+            rc == 3 and body["error"]["code"] == "confirmation_required",
+            f"git switch needs approval: {rc} {body}",
+        )
+        switch_details = body["error"]["details"]
+        switch_approval = switch_details["approval_id"]
+        expect(
+            switch_details["rule_id"] == "confirm-git-switch"
+            and switch_details["target"] == "gateway"
+            and GIT_SHA_A in switch_details["command"],
+            f"git switch approval details: {body}",
+        )
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        con.execute(
+            "UPDATE approvals SET status = 'approved', decided_at = ?, decided_via = 'desktop' WHERE id = ?",
+            (now_ms, switch_approval),
+        )
+        con.commit()
+        con.close()
+        rc, body = run(
+            binary, "git", "switch", "--repo", "gateway", "--env", "dev", "--approval", switch_approval
+        )
+        expect(
+            rc == 0 and body["data"]["new_head"] == GIT_SHA_A
+            and body["data"]["detached"] is True
+            and body["data"]["previous_head"] == GIT_SHA_B,
+            f"git switch approved: {rc} {body}",
+        )
+        expect(git_run(git_repo, "rev-parse", "HEAD") == GIT_SHA_A, "HEAD must be at release commit")
+        # Approval is single-use and bound to the resolved commit.
+        rc, body = run(
+            binary, "git", "switch", "--repo", "gateway", "--env", "dev", "--approval", switch_approval
+        )
+        expect(rc == 3 and body["error"]["code"] == "approval_invalid", f"git approval single-use: {rc} {body}")
+
+        # Dirty tracked changes + --discard triggers its own rule and approval.
+        (git_repo / "a.txt").write_text("dirty\n", encoding="utf-8")
+        rc, body = run(binary, "git", "switch", "--repo", "gateway", "--rev", GIT_SHA_B, "--discard")
+        expect(
+            rc == 3 and body["error"]["details"]["rule_id"] == "confirm-git-discard",
+            f"git discard approval: {rc} {body}",
+        )
+        discard_approval = body["error"]["details"]["approval_id"]
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        con.execute(
+            "UPDATE approvals SET status = 'approved', decided_at = ?, decided_via = 'desktop' WHERE id = ?",
+            (now_ms, discard_approval),
+        )
+        con.commit()
+        con.close()
+        rc, body = run(
+            binary, "git", "switch", "--repo", "gateway", "--rev", GIT_SHA_B,
+            "--discard", "--approval", discard_approval,
+        )
+        expect(
+            rc == 0 and body["data"]["new_head"] == GIT_SHA_B,
+            f"git switch discard approved: {rc} {body}",
+        )
+        expect(git_run(git_repo, "status", "--porcelain") == "", "discard must clean tracked changes")
+        rc, body = run(binary, "activity", "list", "--limit", "80")
+        kinds = [item["kind"] for item in body["data"]["activity"]]
+        expect(
+            "git_switch" in kinds and "git_fetch" in kinds,
+            f"git activity kinds: {kinds[:20]}",
         )
 
         print("ALL SMOKE TESTS PASSED")

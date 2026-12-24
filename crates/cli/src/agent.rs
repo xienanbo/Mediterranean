@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const AGENT_DOC_VERSION: &str = "1";
+pub const AGENT_DOC_VERSION: &str = "2";
 
 const SKILL_TEMPLATE: &str = include_str!("../templates/agent/skill.md");
 const RULES_TEMPLATE: &str = include_str!("../templates/agent/rules.md");

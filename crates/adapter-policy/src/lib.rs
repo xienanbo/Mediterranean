@@ -24,7 +24,10 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use domain::{PolicyCheckInput, PolicyDecision, PolicyEffect, PolicyRule};
+use domain::{
+    OperationCheckInput, OperationRule, PolicyCheckInput, PolicyDecision, PolicyEffect,
+    PolicyRule,
+};
 use ports::{PolicyEngine, PortError};
 use regex::Regex;
 use serde::Deserialize;
@@ -34,14 +37,22 @@ struct CompiledRule {
     regex: Regex,
 }
 
+struct CompiledOperationRule {
+    rule: OperationRule,
+    regex: Regex,
+}
+
 pub struct TomlPolicy {
     rules: Vec<CompiledRule>,
+    operation_rules: Vec<CompiledOperationRule>,
 }
 
 #[derive(Deserialize, Default)]
 struct PolicyFile {
     #[serde(default)]
     rules: Vec<PolicyRule>,
+    #[serde(default)]
+    operation_rules: Vec<OperationRule>,
 }
 
 impl TomlPolicy {
@@ -69,7 +80,23 @@ impl TomlPolicy {
                 .map_err(|e| PortError::Policy(format!("invalid pattern in rule '{}': {e}", rule.id)))?;
             rules.push(CompiledRule { rule, regex });
         }
-        Ok(Self { rules })
+        let mut operation_rules = Vec::new();
+        for rule in builtin_operation_rules()
+            .into_iter()
+            .chain(file.operation_rules)
+        {
+            let regex = Regex::new(&rule.pattern).map_err(|e| {
+                PortError::Policy(format!(
+                    "invalid pattern in operation rule '{}': {e}",
+                    rule.id
+                ))
+            })?;
+            operation_rules.push(CompiledOperationRule { rule, regex });
+        }
+        Ok(Self {
+            rules,
+            operation_rules,
+        })
     }
 }
 
@@ -124,6 +151,107 @@ impl PolicyEngine for TomlPolicy {
     fn rules(&self) -> Vec<PolicyRule> {
         self.rules.iter().map(|r| r.rule.clone()).collect()
     }
+
+    fn evaluate_operation(&self, input: &OperationCheckInput) -> PolicyDecision {
+        let mut confirm_match: Option<(String, String)> = None;
+        for compiled in &self.operation_rules {
+            if compiled.rule.operation != input.operation {
+                continue;
+            }
+            if !compiled.regex.is_match(&input.command) {
+                continue;
+            }
+            match compiled.rule.effect {
+                PolicyEffect::Deny => {
+                    return PolicyDecision::Deny {
+                        rule_id: compiled.rule.id.clone(),
+                        reason: compiled.rule.description.clone(),
+                    };
+                }
+                PolicyEffect::RequireConfirm => {
+                    if confirm_match.is_none() {
+                        confirm_match = Some((
+                            compiled.rule.id.clone(),
+                            compiled.rule.description.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        match confirm_match {
+            Some((rule_id, reason)) => PolicyDecision::RequireConfirm { rule_id, reason },
+            None => PolicyDecision::Allow,
+        }
+    }
+
+    fn operation_rules(&self) -> Vec<OperationRule> {
+        self.operation_rules
+            .iter()
+            .map(|r| r.rule.clone())
+            .collect()
+    }
+}
+
+fn operation_rule(
+    id: &str,
+    operation: &str,
+    description: &str,
+    pattern: &str,
+    effect: PolicyEffect,
+) -> OperationRule {
+    OperationRule {
+        id: id.to_string(),
+        operation: operation.to_string(),
+        description: description.to_string(),
+        pattern: pattern.to_string(),
+        effect,
+    }
+}
+
+/// Built-in operation rules for non-SSH capabilities. Evaluation runs on the
+/// canonical operation text produced by the application layer and is
+/// deny-first, then first require_confirm (same as host command rules).
+pub fn builtin_operation_rules() -> Vec<OperationRule> {
+    use PolicyEffect::{Deny, RequireConfirm};
+    vec![
+        // ---- git ----
+        operation_rule(
+            "confirm-git-discard",
+            "git",
+            "丢弃本地仓库的未提交修改（--discard）",
+            r"(^|\s)--discard\b",
+            RequireConfirm,
+        ),
+        operation_rule(
+            "confirm-git-switch",
+            "git",
+            "切换本地代码仓库的版本（git switch）",
+            r"(^|\s)git\s+switch\b",
+            RequireConfirm,
+        ),
+        operation_rule(
+            "deny-git-force-remote",
+            "git",
+            "禁止强制改写远端历史（force push）",
+            r"push\b[^\n]*(--force\b|\s-f\b|--force-with-lease\b|--mirror\b|--delete\b)",
+            Deny,
+        ),
+        // ---- jenkins (reserved for trigger/promote features) ----
+        operation_rule(
+            "deny-jenkins-delete",
+            "jenkins",
+            "禁止删除 Jenkins 任务",
+            r"(^|\s)jenkins\s+(delete|remove-job)\b",
+            Deny,
+        ),
+        operation_rule(
+            "confirm-jenkins-trigger",
+            "jenkins",
+            "触发或停止 Jenkins 构建",
+            r"(^|\s)jenkins\s+(trigger|rebuild|stop)\b",
+            RequireConfirm,
+        ),
+    ]
 }
 
 fn rule(id: &str, description: &str, pattern: &str, effect: PolicyEffect) -> PolicyRule {
@@ -1235,6 +1363,15 @@ const DEFAULT_POLICY_TOML: &str = r#"# Mediterranean command policy (custom rule
 # pattern = "systemctl\\s+restart\\b"
 # effect = "require_confirm"   # deny | require_confirm
 # hosts = ["prod", "tag:production"]   # empty/omitted = all hosts
+#
+# Non-SSH operation rules (matched against canonical text, e.g.
+# "git switch --repo gateway --rev abc"):
+# [[operation_rules]]
+# id = "prod-no-git-switch"
+# operation = "git"            # git | jenkins
+# description = "禁止切换生产仓库"
+# pattern = "(^|\\s)--rev\\s+abc123"
+# effect = "require_confirm"
 
 rules = []
 "#;
@@ -1735,5 +1872,87 @@ effect = "deny"
                 | PolicyDecision::RequireConfirm { .. } => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+
+    fn op(operation: &str, command: &str) -> OperationCheckInput {
+        OperationCheckInput {
+            operation: operation.to_string(),
+            command: command.to_string(),
+            target: Some("repo".to_string()),
+        }
+    }
+
+    #[test]
+    fn git_operations_require_confirmation_and_separate_families() {
+        let policy = TomlPolicy::from_toml("rules = []").unwrap();
+        // reads allowed
+        assert!(matches!(
+            policy.evaluate_operation(&op("git", "git status --repo gateway")),
+            PolicyDecision::Allow
+        ));
+        assert!(matches!(
+            policy.evaluate_operation(&op("git", "git fetch --repo gateway --remote origin")),
+            PolicyDecision::Allow
+        ));
+        // switch requires confirm
+        match policy.evaluate_operation(&op("git", "git switch --repo gateway --rev abc")) {
+            PolicyDecision::RequireConfirm { rule_id, .. } => assert_eq!(rule_id, "confirm-git-switch"),
+            other => panic!("expected confirm, got {other:?}"),
+        }
+        // discard gets the stricter rule first
+        match policy.evaluate_operation(&op(
+            "git",
+            "git switch --repo gateway --rev abc --discard",
+        )) {
+            PolicyDecision::RequireConfirm { rule_id, .. } => assert_eq!(rule_id, "confirm-git-discard"),
+            other => panic!("expected confirm, got {other:?}"),
+        }
+        // force push denied
+        assert!(matches!(
+            policy.evaluate_operation(&op("git", "git push --force origin main")),
+            PolicyDecision::Deny { .. }
+        ));
+        // jenkins rules are a separate family and do not affect git
+        assert!(matches!(
+            policy.evaluate_operation(&op("jenkins", "jenkins trigger gateway-dev")),
+            PolicyDecision::RequireConfirm { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate_operation(&op("git", "jenkins trigger gateway-dev")),
+            PolicyDecision::Allow
+        ));
+        assert!(matches!(
+            policy.evaluate_operation(&op("jenkins", "jenkins delete gateway-dev")),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn custom_operation_rules_extend_builtin() {
+        let policy = TomlPolicy::from_toml(
+            r#"
+rules = []
+[[operation_rules]]
+id = "deny-git-switch-prod"
+operation = "git"
+description = "禁止切换生产分支"
+pattern = "\\bprod\\b"
+effect = "deny"
+"#,
+        )
+        .unwrap();
+        match policy.evaluate_operation(&op("git", "git switch --repo gateway --rev prod")) {
+            PolicyDecision::Deny { rule_id, .. } => assert_eq!(rule_id, "deny-git-switch-prod"),
+            other => panic!("expected custom deny, got {other:?}"),
+        }
+        assert!(policy
+            .operation_rules()
+            .iter()
+            .any(|r| r.id == "deny-git-switch-prod"));
     }
 }

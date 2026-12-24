@@ -1,5 +1,5 @@
 {
-  "agent_doc_version": "1",
+  "agent_doc_version": "2",
   "commands": [
     {
       "args": [],
@@ -1921,6 +1921,745 @@
       "args": [],
       "confirmation_mode": "none",
       "idempotent": true,
+      "path": "jenkins",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [
+        {
+          "args": [],
+          "calls_external_api": true,
+          "confirmation_mode": "none",
+          "idempotent": true,
+          "path": "jenkins server",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Server name (unique, default: default)",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": false,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "Jenkins base URL, e.g. https://jenkins.example.com",
+                  "long": "url",
+                  "name": "url",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "URL"
+                },
+                {
+                  "global": false,
+                  "help": "Jenkins username",
+                  "long": "username",
+                  "name": "username",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "USERNAME"
+                },
+                {
+                  "global": false,
+                  "help": "API token (prefer --token-stdin to keep it out of argv)",
+                  "long": "token",
+                  "name": "token",
+                  "possible_values": [],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "TOKEN"
+                },
+                {
+                  "global": false,
+                  "help": "Read the API token from stdin",
+                  "long": "token-stdin",
+                  "name": "token_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "TOKEN_STDIN"
+                },
+                {
+                  "global": false,
+                  "help": "Skip TLS certificate verification (self-signed Jenkins)",
+                  "long": "insecure",
+                  "name": "insecure",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "INSECURE"
+                }
+              ],
+              "calls_external_api": true,
+              "confirmation_mode": "none",
+              "examples": [
+                "printf '%s' \"$JENKINS_TOKEN\" | mediterranean --json jenkins server add --url https://jenkins.example.com --username deploy --token-stdin"
+              ],
+              "idempotent": false,
+              "notes": "Prefer --token-stdin over --token to keep the API token out of argv. Tokens live in the encrypted vault and are never returned by any command.",
+              "path": "jenkins server add",
+              "requires_human_confirmation": false,
+              "requires_vault": true,
+              "risk": "medium",
+              "side_effect": "modifies_local_state",
+              "subcommands": [],
+              "summary": "Add or configure a Jenkins server"
+            },
+            {
+              "args": [],
+              "calls_external_api": true,
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json jenkins server list"
+              ],
+              "idempotent": true,
+              "path": "jenkins server list",
+              "requires_human_confirmation": false,
+              "risk": "low",
+              "side_effect": "none",
+              "subcommands": [],
+              "summary": "List configured Jenkins servers (tokens are never shown)"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Server name or id",
+                  "long": null,
+                  "name": "server",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SERVER"
+                }
+              ],
+              "calls_external_api": true,
+              "confirmation_mode": "none",
+              "idempotent": false,
+              "path": "jenkins server remove",
+              "requires_human_confirmation": false,
+              "risk": "medium",
+              "side_effect": "modifies_local_state",
+              "subcommands": [],
+              "summary": "Remove a Jenkins server, its synced jobs and stored token"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Server name or id",
+                  "long": null,
+                  "name": "server",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SERVER"
+                }
+              ],
+              "calls_external_api": true,
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json jenkins server test default"
+              ],
+              "idempotent": true,
+              "path": "jenkins server test",
+              "requires_human_confirmation": false,
+              "risk": "low",
+              "side_effect": "none",
+              "subcommands": [],
+              "summary": "Test connectivity and credentials for a Jenkins server"
+            }
+          ],
+          "summary": "Manage configured Jenkins servers (token stored in the encrypted vault)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Server name or id (default: all configured servers)",
+              "long": "server",
+              "name": "server",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SERVER"
+            }
+          ],
+          "calls_external_api": true,
+          "confirmation_mode": "none",
+          "data_schema": {
+            "servers": "array of { server_id, server_name, jobs, fetched_at }",
+            "total_jobs": "usize"
+          },
+          "examples": [
+            "mediterranean --json jenkins sync"
+          ],
+          "idempotent": true,
+          "path": "jenkins sync",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Fetch jobs and their last build status into the local cache"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Filter by environment suffix (dev, test, prod, hw-prod, ...)",
+              "long": "env",
+              "name": "env",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ENV"
+            },
+            {
+              "global": false,
+              "help": "Filter by service prefix (gateway, oatuh, pms-device, ...)",
+              "long": "service",
+              "name": "service",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SERVICE"
+            },
+            {
+              "global": false,
+              "help": "Substring match on job name",
+              "long": "search",
+              "name": "search",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SEARCH"
+            }
+          ],
+          "calls_external_api": true,
+          "confirmation_mode": "none",
+          "data_schema": {
+            "jobs": "array of JenkinsJob { id, server_id, name, full_name, url, color, service, environment, last_build_number, last_build_result, last_success_number, last_success_time, last_success_duration_ms, last_failure_number, last_failure_time, last_duration_ms, synced_at }"
+          },
+          "examples": [
+            "mediterranean --json jenkins jobs --env prod",
+            "mediterranean --json jenkins jobs --service gateway"
+          ],
+          "idempotent": true,
+          "notes": "Jobs are synced by `jenkins sync`. service/environment are parsed from `<service>-<env>` names (known envs: hw-prod, hw-test, prod, uat, test, dev).",
+          "path": "jenkins jobs",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "List synced jobs (service/environment are parsed from `<service>-<env>`)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Job name (e.g. gateway-dev)",
+              "long": null,
+              "name": "job",
+              "possible_values": [],
+              "required": true,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "JOB"
+            },
+            {
+              "global": false,
+              "help": "Max builds to return (default 10, max 50)",
+              "long": "limit",
+              "name": "limit",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "LIMIT"
+            }
+          ],
+          "calls_external_api": true,
+          "confirmation_mode": "none",
+          "data_schema": {
+            "builds": "array of { number, result, building, timestamp, duration_ms, url, parameters, commit_sha, branch, triggered_by, changes }",
+            "job": "string"
+          },
+          "examples": [
+            "mediterranean --json jenkins builds gateway-dev --limit 5"
+          ],
+          "idempotent": true,
+          "notes": "Read-only. commit_sha is taken from the build's built revision, then commit-like parameters, then changeSet; a build without git metadata returns invalid_input rather than guessing.",
+          "path": "jenkins builds",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Show recent builds of a job (live from Jenkins, includes parameters/changes/commit)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Job name (e.g. gateway-dev)",
+              "long": "job",
+              "name": "job",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "JOB"
+            },
+            {
+              "global": false,
+              "help": "Service prefix (used with --env instead of --job)",
+              "long": "service",
+              "name": "service",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SERVICE"
+            },
+            {
+              "global": false,
+              "help": "Environment suffix (used with --service instead of --job)",
+              "long": "env",
+              "name": "env",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ENV"
+            }
+          ],
+          "calls_external_api": true,
+          "confirmation_mode": "none",
+          "data_schema": {
+            "build": "JenkinsBuildInfo",
+            "commit_sha": "string (full git commit of the last successful build)",
+            "job": "JenkinsJob",
+            "server_id": "string",
+            "server_name": "string"
+          },
+          "examples": [
+            "mediterranean --json jenkins last-success --job gateway-dev",
+            "mediterranean --json jenkins last-success --service gateway --env dev"
+          ],
+          "idempotent": true,
+          "notes": "Read-only. commit_sha is taken from the build's built revision, then commit-like parameters, then changeSet; a build without git metadata returns invalid_input rather than guessing.",
+          "path": "jenkins last-success",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Resolve the last successful build and its git commit"
+        }
+      ],
+      "summary": "Jenkins: inspect jobs, recent builds and last successful release commits"
+    },
+    {
+      "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
+      "path": "git",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [
+        {
+          "args": [],
+          "confirmation_mode": "none",
+          "idempotent": true,
+          "path": "git repo",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Repo name (unique)",
+                  "long": "name",
+                  "name": "name",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                },
+                {
+                  "global": false,
+                  "help": "Local repository path (e.g. D:\\workspace\\xchd_web)",
+                  "long": "path",
+                  "name": "path",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "PATH"
+                },
+                {
+                  "global": false,
+                  "help": "Jenkins service prefix to match jobs (default: repo name)",
+                  "long": "service",
+                  "name": "service",
+                  "possible_values": [],
+                  "required": false,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "SERVICE"
+                },
+                {
+                  "global": false,
+                  "help": "Git remote name (default: origin)",
+                  "long": "remote",
+                  "name": "remote",
+                  "possible_values": [],
+                  "required": false,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "REMOTE"
+                }
+              ],
+              "confirmation_mode": "none",
+              "data_schema": {
+                "created_at": "ms",
+                "id": "string",
+                "name": "string",
+                "path": "string",
+                "remote": "string",
+                "service": "string"
+              },
+              "examples": [
+                "mediterranean --json git repo add --name gateway --path D:\\workspace\\gateway --service gateway"
+              ],
+              "idempotent": false,
+              "notes": "Registers an existing local git repository; --service defaults to the repo name and is matched against Jenkins jobs `<service>-<env>`.",
+              "path": "git repo add",
+              "requires_human_confirmation": false,
+              "risk": "medium",
+              "side_effect": "modifies_local_state",
+              "subcommands": [],
+              "summary": "Register an existing local git repository"
+            },
+            {
+              "args": [],
+              "confirmation_mode": "none",
+              "data_schema": {
+                "repos": "array of GitRepo"
+              },
+              "examples": [
+                "mediterranean --json git repo list"
+              ],
+              "idempotent": true,
+              "path": "git repo list",
+              "requires_human_confirmation": false,
+              "risk": "low",
+              "side_effect": "none",
+              "subcommands": [],
+              "summary": "List registered repositories"
+            },
+            {
+              "args": [
+                {
+                  "global": false,
+                  "help": "Repo name",
+                  "long": null,
+                  "name": "name",
+                  "possible_values": [],
+                  "required": true,
+                  "sensitive": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_name": "NAME"
+                }
+              ],
+              "confirmation_mode": "none",
+              "idempotent": false,
+              "path": "git repo remove",
+              "requires_human_confirmation": false,
+              "risk": "medium",
+              "side_effect": "modifies_local_state",
+              "subcommands": [],
+              "summary": "Unregister a repository (does not delete its files)"
+            }
+          ],
+          "summary": "Manage local git repositories under the registered paths"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Repo name (omit for all repositories)",
+              "long": "repo",
+              "name": "repo",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "REPO"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "error": "string | null",
+            "repo": "GitRepo",
+            "status": "{ branch, head, subject, detached, dirty, untracked, changes } | null"
+          },
+          "examples": [
+            "mediterranean --json git status --repo gateway"
+          ],
+          "idempotent": true,
+          "path": "git status",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Show live branch/HEAD/dirty status for one or all repositories"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Repo name (omit for all repositories)",
+              "long": "repo",
+              "name": "repo",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "REPO"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "reports": "array of { repo_id, repo_name, path, ok, fetched_at, fetch_output, note, head_before, head_after, fast_forwarded, error }"
+          },
+          "examples": [
+            "mediterranean --json git fetch --repo gateway"
+          ],
+          "idempotent": true,
+          "notes": "Only runs `git fetch --prune <remote>` and never moves HEAD. The desktop app also runs a background fetch/fast-forward every 5 minutes while open.",
+          "path": "git fetch",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Fetch remote branches/tags for one or all repositories (never moves HEAD)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Repo name",
+              "long": "repo",
+              "name": "repo",
+              "possible_values": [],
+              "required": true,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "REPO"
+            },
+            {
+              "global": false,
+              "help": "Max commits (default 10, max 100)",
+              "long": "limit",
+              "name": "limit",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "LIMIT"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "commits": "array of { hash, short_hash, author, timestamp_ms, subject }",
+            "repo": "string"
+          },
+          "examples": [
+            "mediterranean --json git log --repo gateway --limit 10"
+          ],
+          "idempotent": true,
+          "path": "git log",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Show recent commits of a repository"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Repo name",
+              "long": "repo",
+              "name": "repo",
+              "possible_values": [],
+              "required": true,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "REPO"
+            },
+            {
+              "global": false,
+              "help": "Commit SHA or git ref to check out (mutually exclusive with --env)",
+              "long": "rev",
+              "name": "rev",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "REV"
+            },
+            {
+              "global": false,
+              "help": "Environment name; uses the Jenkins job `<service>-<env>` last successful build commit",
+              "long": "env",
+              "name": "env",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ENV"
+            },
+            {
+              "global": false,
+              "help": "Discard tracked uncommitted changes before switching (requires its own approval)",
+              "long": "discard",
+              "name": "discard",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "DISCARD"
+            },
+            {
+              "global": false,
+              "help": "Resolve and report the target commit without switching",
+              "long": "dry-run",
+              "name": "dry_run",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "DRY_RUN"
+            },
+            {
+              "global": false,
+              "help": "Approval id returned by a previous confirmation_required result",
+              "long": "approval",
+              "name": "approval",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ID"
+            }
+          ],
+          "confirmation_mode": "policy_gate",
+          "data_schema": {
+            "branch": "string | null",
+            "build_number": "u32 | null",
+            "detached": "bool",
+            "dry_run": "bool",
+            "job_name": "string | null",
+            "new_head": "string",
+            "path": "string",
+            "previous_head": "string | null",
+            "repo_id": "string",
+            "repo_name": "string",
+            "source": "rev | jenkins",
+            "subject": "string | null"
+          },
+          "examples": [
+            "mediterranean --json git switch --repo gateway --env dev --dry-run",
+            "mediterranean --json git switch --repo gateway --env dev",
+            "mediterranean --json git switch --repo gateway --rev <full-sha> --approval <approval-id>"
+          ],
+          "idempotent": false,
+          "notes": "High risk: goes through the operation policy gate (rules confirm-git-switch / confirm-git-discard). Non-interactive callers get exit 3 confirmation_required with error.details.approval_id; a human approves in the desktop app or `mediterranean approval approve <id>`, then retry the exact same command with --approval <id>. The approval is bound to repo name + resolved full commit SHA + --discard flag. Never bypass approval. Use --dry-run first to resolve the target.",
+          "operation_policy": "git",
+          "path": "git switch",
+          "requires_human_confirmation": false,
+          "requires_policy_gate": true,
+          "risk": "high",
+          "side_effect": "executes_remote_command",
+          "subcommands": [],
+          "summary": "Switch a repository to a commit or to an environment's last successful release. High risk: goes through operation policy + human approval"
+        }
+      ],
+      "summary": "Local Git repos: status, fetch, log and switch to release commits"
+    },
+    {
+      "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "architecture",
       "requires_human_confirmation": false,
       "risk": "low",
@@ -2348,9 +3087,11 @@
       "data_schema": {
         "agent": "AgentCheckResult | null",
         "agent_doc_version": "string",
-        "counts": "{ hosts, cloud_accounts, registry_sources, alert_rules, policy_rules, pending_approvals }",
+        "counts": "{ hosts, cloud_accounts, registry_sources, alert_rules, policy_rules, operation_rules, pending_approvals, jenkins_servers, jenkins_jobs, git_repos }",
         "data_dir": "string",
+        "git_repos": "array of { name, path, service, remote }",
         "hosts": "array of { id, name, address, port, username, tags, managed_by }",
+        "jenkins_servers": "array of { id, name, url }",
         "pending_approvals": "array of ApprovalRequest",
         "version": "string"
       },
@@ -2717,18 +3458,19 @@
   ],
   "conventions": {
     "approval_flag": "--approval",
-    "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 300s) and fail with error code confirmation_required (exit 3) and error.details.approval_id. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal; retry the exact same host/command/rule with `--approval <id>`.",
+    "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 300s) and fail with error code confirmation_required (exit 3) and error.details.approval_id. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal; retry the exact same host/command/rule (or git/operation text) with `--approval <id>`.",
     "data_dir_flag": "--data-dir",
     "discovery": "`mediterranean manifest`, `mediterranean guide [topic]`, `mediterranean --json context`, `mediterranean --json agent check`.",
     "dry_run": "`exec --dry-run` and `policy check` evaluate policy without executing or connecting.",
     "error_envelope": "error = { code, message, hint?, retryable, details? }",
     "json_flag": "--json",
-    "note": "Pass --json for machine-readable output. Human confirmation prompts are only available on an interactive terminal; non-interactive calls that need confirmation fail with error code confirmation_required (exit 3)."
+    "note": "Pass --json for machine-readable output. Human confirmation prompts are only available on an interactive terminal; non-interactive calls that need confirmation fail with error code confirmation_required (exit 3).",
+    "operation_policy": "Non-SSH operations (git, jenkins) have their own regex rule family (`mediterranean policy list` → operation_rules) sharing the same deny/require_confirm model and approval broker; `git switch` is high risk (confirm-git-switch / confirm-git-discard)."
   },
   "description": "Mediterranean: AI-callable cross-platform ops workbench (CLI entry)",
   "exit_codes": {
     "0": "success",
-    "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify)",
+    "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify / git / jenkins)",
     "2": "invalid_input",
     "3": "confirmation_required, confirmation_denied or approval_invalid",
     "4": "policy_denied"
@@ -2769,6 +3511,14 @@
     {
       "summary": "AI 接入：agent setup/check/print/bootstrap 与其生成物",
       "topic": "agent"
+    },
+    {
+      "summary": "Jenkins 服务器、任务同步、最近构建与最后成功发布 commit",
+      "topic": "jenkins"
+    },
+    {
+      "summary": "本地仓库登记、状态/fetch/log、切换到发布 commit 与审批规则",
+      "topic": "git"
     }
   ],
   "modules": [
@@ -2940,5 +3690,5 @@
   },
   "schema_version": "1.0",
   "usage": "mediterranean [--json] [--data-dir DIR] <command> [options]",
-  "version": "1.1.0"
+  "version": "1.2.0"
 }

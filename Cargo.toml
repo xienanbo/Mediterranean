@@ -14,13 +14,15 @@ members = [
     "crates/adapter-cloud-tencent",
     "crates/adapter-registry-nacos",
     "crates/adapter-notify",
+    "crates/adapter-jenkins",
+    "crates/adapter-git",
     "crates/bootstrap",
     "crates/cli",
     "desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -37,6 +39,8 @@ mediterranean-adapter-cloud-huawei = { path = "crates/adapter-cloud-huawei" }
 mediterranean-adapter-cloud-tencent = { path = "crates/adapter-cloud-tencent" }
 mediterranean-adapter-registry-nacos = { path = "crates/adapter-registry-nacos" }
 mediterranean-adapter-notify = { path = "crates/adapter-notify" }
+mediterranean-adapter-jenkins = { path = "crates/adapter-jenkins" }
+mediterranean-adapter-git = { path = "crates/adapter-git" }
 mediterranean-bootstrap = { path = "crates/bootstrap" }
 
 tokio = { version = "1", features = ["full"] }

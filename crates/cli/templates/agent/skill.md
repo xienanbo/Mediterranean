@@ -5,7 +5,7 @@
 ## 每次先取实时信息（不要凭记忆）
 - `mediterranean --json context`：当前主机列表、资源数量、待审批请求、版本与数据目录。
 - `mediterranean manifest`：完整命令自描述（参数、风险、示例、敏感参数）。
-- `mediterranean guide`：主题指南列表；`mediterranean guide <topic>` 获取详细说明（overview / exec / hosts / modules / cloud / registry / alerts / approvals / agent）。
+- `mediterranean guide`：主题指南列表；`mediterranean guide <topic>` 获取详细说明（overview / exec / hosts / modules / cloud / registry / alerts / approvals / agent / jenkins / git）。
 - `mediterranean --json agent check`：检查本技能/规则是否与当前 CLI 版本匹配；若返回 `stale: true`，把其中的 `command` 交给用户并请求重跑。
 
 ## 常用流程

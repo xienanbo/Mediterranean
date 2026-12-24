@@ -44,6 +44,14 @@ const TOPICS: &[GuideTopic] = &[
         name: "agent",
         summary: "AI 接入：agent setup/check/print/bootstrap 与其生成物",
     },
+    GuideTopic {
+        name: "jenkins",
+        summary: "Jenkins 服务器、任务同步、最近构建与最后成功发布 commit",
+    },
+    GuideTopic {
+        name: "git",
+        summary: "本地仓库登记、状态/fetch/log、切换到发布 commit 与审批规则",
+    },
 ];
 
 const CONTENTS: &[(&str, &str)] = &[
@@ -56,6 +64,8 @@ const CONTENTS: &[(&str, &str)] = &[
     ("alerts", include_str!("../templates/guide/alerts.md")),
     ("approvals", include_str!("../templates/guide/approvals.md")),
     ("agent", include_str!("../templates/guide/agent.md")),
+    ("jenkins", include_str!("../templates/guide/jenkins.md")),
+    ("git", include_str!("../templates/guide/git.md")),
 ];
 
 pub fn topics() -> &'static [GuideTopic] {

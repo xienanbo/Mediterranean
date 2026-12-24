@@ -4,19 +4,22 @@ use std::time::Duration;
 
 use application::{
     AlertTriggerResult, CloudAccountUpdate, CloudInstanceWithLink, CloudSyncResult, ExecOptions,
-    HostUpdate, ImportSummary, NewAlertRule, NewChannel, NewCloudAccount, NewHost,
-    NewRegistrySource, RegistrySourceUpdate, RegistrySyncResult, ServiceInstanceWithLink,
-    ServiceSummary, TestCloudAccountInput, TestHostInput, TestRegistrySourceInput,
+    GitFetchReport, GitRepoWithStatus, GitSwitchRequest, GitSwitchResult, HostUpdate, ImportSummary,
+    JenkinsLastSuccess, JenkinsSyncResult, NewAlertRule, NewChannel, NewCloudAccount, NewGitRepo,
+    NewHost, NewJenkinsServer, NewRegistrySource, OperationOptions, RegistrySourceUpdate,
+    RegistrySyncResult, ServiceInstanceWithLink, ServiceSummary, TestCloudAccountInput,
+    TestHostInput, TestRegistrySourceInput,
 };
 use async_trait::async_trait;
 use domain::{
     ActivityRecord, AlertRecord, AlertRule, ApprovalRequest, ArchitectureRuntime, CloudAccount,
-    CloudCostRecord, CloudResource, Host, KnownHost, MessageCounts, MessageFilter, MessagePage,
-    MessageRecord, ModuleInfo, NotificationChannel, PolicyRule, RegistryConfig, RegistrySource,
-    TopologyGraph,
+    CloudCostRecord, CloudResource, GitRepo, Host, JenkinsJob, JenkinsServer, KnownHost,
+    MessageCounts, MessageFilter, MessagePage, MessageRecord, ModuleInfo, NotificationChannel,
+    PolicyRule, RegistryConfig, RegistrySource, TopologyGraph,
 };
 use ports::{
-    ConfirmOutcome, ConfirmRequest, Confirmer, HostKeyApprover, PortError, ShellInput, ShellOutput,
+    ConfirmOutcome, ConfirmRequest, Confirmer, GitCommit, HostKeyApprover, JenkinsBuildInfo,
+    PortError, ShellInput, ShellOutput,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -1051,6 +1054,219 @@ async fn list_activity(
 }
 
 // ---------------------------------------------------------------------------
+// Jenkins & local Git repositories
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn list_jenkins_servers(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<JenkinsServer>, String> {
+    state
+        .app
+        .list_jenkins_servers()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn add_jenkins_server(
+    state: State<'_, DesktopState>,
+    name: String,
+    url: String,
+    username: String,
+    token: String,
+    verify_tls: bool,
+) -> Result<JenkinsServer, String> {
+    state
+        .app
+        .add_jenkins_server(NewJenkinsServer {
+            name,
+            url,
+            username,
+            token,
+            verify_tls,
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_jenkins_server(
+    state: State<'_, DesktopState>,
+    server: String,
+) -> Result<JenkinsServer, String> {
+    state
+        .app
+        .remove_jenkins_server(&server)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_jenkins_server(
+    state: State<'_, DesktopState>,
+    server: String,
+) -> Result<String, String> {
+    state
+        .app
+        .test_jenkins_server(&server)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_jenkins(
+    state: State<'_, DesktopState>,
+    server: Option<String>,
+) -> Result<JenkinsSyncResult, String> {
+    state
+        .app
+        .sync_jenkins(server.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_jenkins_jobs(
+    state: State<'_, DesktopState>,
+    env: Option<String>,
+    service: Option<String>,
+    search: Option<String>,
+) -> Result<Vec<JenkinsJob>, String> {
+    state
+        .app
+        .list_jenkins_jobs(env.as_deref(), service.as_deref(), search.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn jenkins_job_builds(
+    state: State<'_, DesktopState>,
+    job: String,
+    limit: Option<u32>,
+) -> Result<Vec<JenkinsBuildInfo>, String> {
+    state
+        .app
+        .jenkins_builds(&job, limit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn jenkins_last_success(
+    state: State<'_, DesktopState>,
+    job: Option<String>,
+    service: Option<String>,
+    env: Option<String>,
+) -> Result<JenkinsLastSuccess, String> {
+    let result = if let Some(job) = job {
+        state.app.jenkins_last_success(&job).await
+    } else {
+        match (service, env) {
+            (Some(service), Some(env)) => state.app.resolve_last_success(&service, &env).await,
+            _ => Err(application::AppError::InvalidInput(
+                "job or (service + env) is required".into(),
+            )),
+        }
+    };
+    result.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_git_repos(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<GitRepoWithStatus>, String> {
+    state
+        .app
+        .list_git_repos_with_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn add_git_repo(
+    state: State<'_, DesktopState>,
+    name: String,
+    path: String,
+    service: Option<String>,
+    remote: Option<String>,
+) -> Result<GitRepo, String> {
+    state
+        .app
+        .add_git_repo(NewGitRepo {
+            name,
+            path,
+            service,
+            remote,
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_git_repo(
+    state: State<'_, DesktopState>,
+    name: String,
+) -> Result<GitRepo, String> {
+    state
+        .app
+        .remove_git_repo(&name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fetch_git_repos(
+    state: State<'_, DesktopState>,
+    repo: Option<String>,
+) -> Result<Vec<GitFetchReport>, String> {
+    state
+        .app
+        .fetch_git_repos(repo.as_deref(), false, &OperationOptions::desktop())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn git_repo_log(
+    state: State<'_, DesktopState>,
+    repo: String,
+    limit: Option<u32>,
+) -> Result<Vec<GitCommit>, String> {
+    state
+        .app
+        .git_repo_log(&repo, limit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn switch_git_repo(
+    state: State<'_, DesktopState>,
+    repo: String,
+    rev: Option<String>,
+    env: Option<String>,
+    discard: bool,
+    dry_run: bool,
+) -> Result<GitSwitchResult, String> {
+    state
+        .app
+        .switch_git_repo(
+            &repo,
+            GitSwitchRequest {
+                rev,
+                env,
+                discard,
+                dry_run,
+            },
+            &OperationOptions::desktop(),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1071,9 +1287,22 @@ pub fn run() {
                 Arc::new(prompts),
             ))?;
             app.manage(DesktopState {
-                app: core,
+                app: core.clone(),
                 prompts: pending,
                 sessions: Arc::new(Mutex::new(HashMap::new())),
+            });
+            // Background git fetch/fast-forward while the desktop app is open.
+            let git_core = core.clone();
+            let git_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                loop {
+                    let reports = git_core.background_sync_git().await;
+                    if !reports.is_empty() {
+                        let _ = git_handle.emit("git-sync-result", &reports);
+                    }
+                    tokio::time::sleep(Duration::from_secs(285)).await;
+                }
             });
             Ok(())
         })
@@ -1137,7 +1366,21 @@ pub fn run() {
             message_counts,
             list_pending_approvals,
             respond_approval,
-            list_activity
+            list_activity,
+            list_jenkins_servers,
+            add_jenkins_server,
+            remove_jenkins_server,
+            test_jenkins_server,
+            sync_jenkins,
+            list_jenkins_jobs,
+            jenkins_job_builds,
+            jenkins_last_success,
+            list_git_repos,
+            add_git_repo,
+            remove_git_repo,
+            fetch_git_repos,
+            git_repo_log,
+            switch_git_repo
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mediterranean");

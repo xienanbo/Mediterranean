@@ -8,6 +8,7 @@ import RegistryView from "./RegistryView";
 import ArchitectureView from "./ArchitectureView";
 import AlertsView from "./AlertsView";
 import ActivityView from "./ActivityView";
+import ReleaseView from "./ReleaseView";
 import {
   MessageCenterProvider,
   MessageCenterRail,
@@ -132,7 +133,7 @@ function AppContent() {
   const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [contextMenu, setContextMenu] = useState<HostContextMenu | null>(null);
   const [view, setView] = useState<
-    "workspace" | "cloud" | "registry" | "architecture" | "alerts" | "activity"
+    "workspace" | "cloud" | "registry" | "release" | "architecture" | "alerts" | "activity"
   >("workspace");
   const [prompt, setPrompt] = useState<PromptEvent | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
@@ -663,6 +664,16 @@ function AppContent() {
               注册配置中心
             </button>
             <button
+              onClick={() => setView("release")}
+              className={`rounded px-2.5 py-1 ${
+                view === "release"
+                  ? "bg-ink-700 text-sky-300"
+                  : "text-slate-400 hover:bg-ink-800"
+              }`}
+            >
+              发版与代码
+            </button>
+            <button
               onClick={() => setView("architecture")}
               className={`rounded px-2.5 py-1 ${
                 view === "architecture"
@@ -700,7 +711,15 @@ function AppContent() {
       <div className="flex min-h-0 min-w-0 flex-1">
         <MessageCenterRail
           onNavigatePage={(pageId) => {
-            const pages = ["workspace", "cloud", "registry", "architecture", "alerts", "activity"];
+            const pages = [
+              "workspace",
+              "cloud",
+              "registry",
+              "release",
+              "architecture",
+              "alerts",
+              "activity",
+            ];
             if (pages.includes(pageId)) {
               setView(pageId as typeof view);
             }
@@ -711,6 +730,8 @@ function AppContent() {
         <CloudView />
       ) : view === "registry" ? (
         <RegistryView />
+      ) : view === "release" ? (
+        <ReleaseView />
       ) : view === "architecture" ? (
         <ArchitectureView />
       ) : view === "alerts" ? (

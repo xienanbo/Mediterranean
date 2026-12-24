@@ -30,7 +30,8 @@ pub fn build_manifest() -> Value {
             "data_dir_flag": "--data-dir",
             "approval_flag": "--approval",
             "dry_run": "`exec --dry-run` and `policy check` evaluate policy without executing or connecting.",
-            "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 300s) and fail with error code confirmation_required (exit 3) and error.details.approval_id. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal; retry the exact same host/command/rule with `--approval <id>`.",
+            "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 300s) and fail with error code confirmation_required (exit 3) and error.details.approval_id. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal; retry the exact same host/command/rule (or git/operation text) with `--approval <id>`.",
+            "operation_policy": "Non-SSH operations (git, jenkins) have their own regex rule family (`mediterranean policy list` → operation_rules) sharing the same deny/require_confirm model and approval broker; `git switch` is high risk (confirm-git-switch / confirm-git-discard).",
             "discovery": "`mediterranean manifest`, `mediterranean guide [topic]`, `mediterranean --json context`, `mediterranean --json agent check`.",
             "error_envelope": "error = { code, message, hint?, retryable, details? }",
             "note": "Pass --json for machine-readable output. Human confirmation prompts are only available on an interactive terminal; non-interactive calls that need confirmation fail with error code confirmation_required (exit 3)."
@@ -49,7 +50,7 @@ pub fn build_manifest() -> Value {
         },
         "exit_codes": {
             "0": "success",
-            "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify)",
+            "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify / git / jenkins)",
             "2": "invalid_input",
             "3": "confirmation_required, confirmation_denied or approval_invalid",
             "4": "policy_denied"
@@ -91,10 +92,14 @@ fn command_node(cmd: &Command, path: &mut Vec<String>) -> Value {
         node["requires_policy_gate"] = Value::Bool(true);
         node["requires_host_key_trust"] = Value::Bool(true);
     }
+    if full_path == "git switch" {
+        node["requires_policy_gate"] = Value::Bool(true);
+        node["operation_policy"] = json!("git");
+    }
     if full_path == "host test" {
         node["requires_host_key_trust"] = Value::Bool(true);
     }
-    if full_path == "host edit" {
+    if full_path == "host edit" || full_path == "jenkins server add" {
         node["requires_vault"] = Value::Bool(true);
     }
     if matches!(
@@ -106,7 +111,8 @@ fn command_node(cmd: &Command, path: &mut Vec<String>) -> Value {
             | "registry source test"
             | "architecture runtime"
             | "alert test"
-    ) {
+    ) || full_path.starts_with("jenkins ")
+    {
         node["calls_external_api"] = Value::Bool(true);
     }
     if let (Some(target), Value::Object(extra)) = (node.as_object_mut(), semantics(&full_path)) {
@@ -318,6 +324,33 @@ fn examples_for(path: &str) -> Option<Value> {
         "approval approve" => &["mediterranean approval approve <approval-id>"],
         "approval deny" => &["mediterranean approval deny <approval-id>"],
         "activity list" => &["mediterranean --json activity list --limit 20"],
+        "jenkins server add" => &[
+            "printf '%s' \"$JENKINS_TOKEN\" | mediterranean --json jenkins server add --url https://jenkins.example.com --username deploy --token-stdin",
+        ],
+        "jenkins server list" => &["mediterranean --json jenkins server list"],
+        "jenkins server test" => &["mediterranean --json jenkins server test default"],
+        "jenkins sync" => &["mediterranean --json jenkins sync"],
+        "jenkins jobs" => &[
+            "mediterranean --json jenkins jobs --env prod",
+            "mediterranean --json jenkins jobs --service gateway",
+        ],
+        "jenkins builds" => &["mediterranean --json jenkins builds gateway-dev --limit 5"],
+        "jenkins last-success" => &[
+            "mediterranean --json jenkins last-success --job gateway-dev",
+            "mediterranean --json jenkins last-success --service gateway --env dev",
+        ],
+        "git repo add" => &[
+            "mediterranean --json git repo add --name gateway --path D:\\workspace\\gateway --service gateway",
+        ],
+        "git repo list" => &["mediterranean --json git repo list"],
+        "git status" => &["mediterranean --json git status --repo gateway"],
+        "git fetch" => &["mediterranean --json git fetch --repo gateway"],
+        "git log" => &["mediterranean --json git log --repo gateway --limit 10"],
+        "git switch" => &[
+            "mediterranean --json git switch --repo gateway --env dev --dry-run",
+            "mediterranean --json git switch --repo gateway --env dev",
+            "mediterranean --json git switch --repo gateway --rev <full-sha> --approval <approval-id>",
+        ],
         _ => return None,
     };
     Some(json!(examples))
@@ -334,15 +367,6 @@ fn data_schema_for(path: &str) -> Option<Value> {
             "stderr_truncated": "bool",
             "stderr_total_bytes": "u64",
             "exit_code": "i32 (remote command exit code; 0 does not mean the CLI exit code)"
-        })),
-        "context" => Some(json!({
-            "version": "string",
-            "agent_doc_version": "string",
-            "data_dir": "string",
-            "hosts": "array of { id, name, address, port, username, tags, managed_by }",
-            "counts": "{ hosts, cloud_accounts, registry_sources, alert_rules, policy_rules, pending_approvals }",
-            "pending_approvals": "array of ApprovalRequest",
-            "agent": "AgentCheckResult | null"
         })),
         "guide" => Some(json!({
             "topic": "string | null (list mode)",
@@ -380,6 +404,58 @@ fn data_schema_for(path: &str) -> Option<Value> {
         "module run" => Some(json!({
             "note": "module-specific JSON object; see `mediterranean --json module list`"
         })),
+        "context" => Some(json!({
+            "version": "string",
+            "agent_doc_version": "string",
+            "data_dir": "string",
+            "hosts": "array of { id, name, address, port, username, tags, managed_by }",
+            "jenkins_servers": "array of { id, name, url }",
+            "git_repos": "array of { name, path, service, remote }",
+            "counts": "{ hosts, cloud_accounts, registry_sources, alert_rules, policy_rules, operation_rules, pending_approvals, jenkins_servers, jenkins_jobs, git_repos }",
+            "pending_approvals": "array of ApprovalRequest",
+            "agent": "AgentCheckResult | null"
+        })),
+        "jenkins sync" => Some(json!({
+            "servers": "array of { server_id, server_name, jobs, fetched_at }",
+            "total_jobs": "usize"
+        })),
+        "jenkins jobs" => Some(json!({
+            "jobs": "array of JenkinsJob { id, server_id, name, full_name, url, color, service, environment, last_build_number, last_build_result, last_success_number, last_success_time, last_success_duration_ms, last_failure_number, last_failure_time, last_duration_ms, synced_at }"
+        })),
+        "jenkins builds" => Some(json!({
+            "job": "string",
+            "builds": "array of { number, result, building, timestamp, duration_ms, url, parameters, commit_sha, branch, triggered_by, changes }"
+        })),
+        "jenkins last-success" => Some(json!({
+            "server_id": "string",
+            "server_name": "string",
+            "job": "JenkinsJob",
+            "build": "JenkinsBuildInfo",
+            "commit_sha": "string (full git commit of the last successful build)"
+        })),
+        "git repo add" => Some(json!({
+            "id": "string", "name": "string", "path": "string", "service": "string", "remote": "string", "created_at": "ms"
+        })),
+        "git repo list" => Some(json!({ "repos": "array of GitRepo" })),
+        "git status" => Some(json!({
+            "repo": "GitRepo",
+            "status": "{ branch, head, subject, detached, dirty, untracked, changes } | null",
+            "error": "string | null"
+        })),
+        "git fetch" => Some(json!({
+            "reports": "array of { repo_id, repo_name, path, ok, fetched_at, fetch_output, note, head_before, head_after, fast_forwarded, error }"
+        })),
+        "git log" => Some(json!({
+            "repo": "string",
+            "commits": "array of { hash, short_hash, author, timestamp_ms, subject }"
+        })),
+        "git switch" => Some(json!({
+            "repo_id": "string", "repo_name": "string", "path": "string",
+            "previous_head": "string | null", "new_head": "string", "branch": "string | null",
+            "subject": "string | null", "detached": "bool",
+            "source": "rev | jenkins", "job_name": "string | null", "build_number": "u32 | null",
+            "dry_run": "bool"
+        })),
         _ => None,
     }
 }
@@ -408,13 +484,31 @@ fn notes_for(path: &str) -> Option<&'static str> {
         "agent bootstrap" | "agent setup" => Some(
             "One-shot install for users/AI: https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/install.ps1 downloads the latest release, verifies SHA256, installs to %LOCALAPPDATA%\\Mediterranean\\bin, updates user PATH, then runs `agent setup` and `agent check`.",
         ),
+        "jenkins server add" => Some(
+            "Prefer --token-stdin over --token to keep the API token out of argv. Tokens live in the encrypted vault and are never returned by any command.",
+        ),
+        "jenkins builds" | "jenkins last-success" => Some(
+            "Read-only. commit_sha is taken from the build's built revision, then commit-like parameters, then changeSet; a build without git metadata returns invalid_input rather than guessing.",
+        ),
+        "jenkins jobs" => Some(
+            "Jobs are synced by `jenkins sync`. service/environment are parsed from `<service>-<env>` names (known envs: hw-prod, hw-test, prod, uat, test, dev).",
+        ),
+        "git switch" => Some(
+            "High risk: goes through the operation policy gate (rules confirm-git-switch / confirm-git-discard). Non-interactive callers get exit 3 confirmation_required with error.details.approval_id; a human approves in the desktop app or `mediterranean approval approve <id>`, then retry the exact same command with --approval <id>. The approval is bound to repo name + resolved full commit SHA + --discard flag. Never bypass approval. Use --dry-run first to resolve the target.",
+        ),
+        "git fetch" => Some(
+            "Only runs `git fetch --prune <remote>` and never moves HEAD. The desktop app also runs a background fetch/fast-forward every 5 minutes while open.",
+        ),
+        "git repo add" => Some(
+            "Registers an existing local git repository; --service defaults to the repo name and is matched against Jenkins jobs `<service>-<env>`.",
+        ),
         _ => None,
     }
 }
 
 fn risk_for(path: &str) -> &'static str {
     match path {
-        "exec" | "module run" | "vault get" | "vault set" | "vault delete" => "high",
+        "exec" | "module run" | "vault get" | "vault set" | "vault delete" | "git switch" => "high",
         "host add" | "host edit" | "host remove" | "host test" | "host import" | "known-hosts remove"
         | "cloud account add" | "cloud account edit" | "cloud account remove"
         | "cloud account test" | "cloud sync"
@@ -422,7 +516,8 @@ fn risk_for(path: &str) -> &'static str {
         | "registry source test" | "registry sync"
         | "alert channel add" | "alert channel remove" | "alert rule add"
         | "alert rule remove" | "alert test"
-        | "agent setup" | "approval approve" | "approval deny" => "medium",
+        | "agent setup" | "approval approve" | "approval deny"
+        | "jenkins server add" | "jenkins server remove" | "git repo add" | "git repo remove" => "medium",
         "host list" | "policy check" | "policy list" | "vault list" | "known-hosts list"
         | "module list" | "manifest" | "guide" | "context" | "host" | "policy" | "vault"
         | "known-hosts" | "module"
@@ -433,7 +528,10 @@ fn risk_for(path: &str) -> &'static str {
         | "alert" | "alert channel" | "alert channel list" | "alert rule" | "alert rule list"
         | "alert history"
         | "agent" | "agent check" | "agent print" | "agent bootstrap"
-        | "approval" | "approval list" | "activity" | "activity list" => "low",
+        | "approval" | "approval list" | "activity" | "activity list"
+        | "jenkins" | "jenkins server" | "jenkins server list" | "jenkins server test"
+        | "jenkins sync" | "jenkins jobs" | "jenkins builds" | "jenkins last-success"
+        | "git" | "git repo" | "git repo list" | "git status" | "git fetch" | "git log" => "low",
         _ => "medium",
     }
 }

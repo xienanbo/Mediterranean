@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use application::{App, EventBus, KnownHostsVerifier};
 use ports::{
-    ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer,
-    HostKeyApprover, HostRepository, KnownHostsStore, MessageStore, Notifier, RegistryProvider,
-    RegistryStore,
+    ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer, GitOps,
+    GitRepoStore, HostKeyApprover, HostRepository, JenkinsApi, JenkinsStore, KnownHostsStore,
+    MessageStore, Notifier, RegistryProvider, RegistryStore,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +78,10 @@ pub async fn build_app(
     let message_store: Arc<dyn MessageStore> = store.clone();
     let approval_store: Arc<dyn ApprovalStore> = store.clone();
     let activity_store: Arc<dyn ActivityStore> = store.clone();
+    let jenkins_store: Arc<dyn JenkinsStore> = store.clone();
+    let jenkins_api: Arc<dyn JenkinsApi> = Arc::new(adapter_jenkins::HttpJenkins::new());
+    let git_store: Arc<dyn GitRepoStore> = store.clone();
+    let git_ops: Arc<dyn GitOps> = Arc::new(adapter_git::SystemGit::new());
     let notifiers: Vec<Arc<dyn Notifier>> = vec![
         Arc::new(adapter_notify::WebhookNotifier::new()),
         Arc::new(adapter_notify::FeishuNotifier::new()),
@@ -100,6 +104,10 @@ pub async fn build_app(
         message_store,
         approval_store,
         activity_store,
+        jenkins_store,
+        jenkins_api,
+        git_store,
+        git_ops,
     );
     // Ensure previously synced cloud ECS get their auto-managed workbench hosts.
     let _ = app.reconcile_cloud_hosts().await;

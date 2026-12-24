@@ -1,0 +1,12 @@
+[package]
+name = "mediterranean-adapter-git"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "adapter_git"
+
+[dependencies]
+mediterranean-ports = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }

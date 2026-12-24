@@ -6,7 +6,9 @@ pub mod audit;
 pub mod cloud;
 pub mod error;
 pub mod events;
+pub mod git;
 pub mod hosts;
+pub mod jenkins;
 pub mod message;
 pub mod policy;
 pub mod prompts;
@@ -20,7 +22,13 @@ pub use audit::{ActivityStore, NewActivity};
 pub use cloud::{CloudCredentials, CloudProvider, CloudStore};
 pub use error::PortError;
 pub use events::EventSink;
+pub use git::{
+    GitCommit, GitOps, GitRepoStore, GitStatus, GitSwitchOutcome, GitSyncResult,
+};
 pub use hosts::{HostRepository, KnownHostsStore};
+pub use jenkins::{
+    JenkinsApi, JenkinsBuildInfo, JenkinsChange, JenkinsConn, JenkinsJobInfo, JenkinsStore,
+};
 pub use message::MessageStore;
 pub use policy::PolicyEngine;
 pub use prompts::{ConfirmOutcome, ConfirmRequest, Confirmer};

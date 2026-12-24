@@ -8,11 +8,14 @@ mod cloud;
 mod error;
 mod event_bus;
 mod exec;
+mod git;
 mod hosts;
 mod import;
+mod jenkins;
 mod known_hosts;
 mod message;
 mod modules;
+mod operation;
 mod registry;
 mod ssh_config;
 mod vault;
@@ -31,17 +34,25 @@ pub use registry::{
 pub use error::AppError;
 pub use event_bus::EventBus;
 pub use exec::ExecOptions;
+pub use git::{
+    GitFetchReport, GitRepoWithStatus, GitSwitchRequest, GitSwitchResult, NewGitRepo,
+};
 pub use hosts::{HostUpdate, NewHost, TestHostInput};
 pub use import::{ImportSkip, ImportSummary};
+pub use jenkins::{
+    JenkinsLastSuccess, JenkinsSyncResult, JenkinsSyncServerResult, NewJenkinsServer,
+};
 pub use modules::builtin_modules;
+pub use operation::OperationOptions;
 pub use verifier::KnownHostsVerifier;
 
 use std::sync::Arc;
 
 use ports::{
     ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer,
-    CredentialVault, EventSink, HostRepository, KnownHostsStore, MessageStore, Notifier,
-    PolicyEngine, RegistryProvider, RegistryStore, Transport,
+    CredentialVault, EventSink, GitOps, GitRepoStore, HostRepository, JenkinsApi, JenkinsStore,
+    KnownHostsStore, MessageStore, Notifier, PolicyEngine, RegistryProvider, RegistryStore,
+    Transport,
 };
 
 /// Composition root handle passed to shells (CLI / desktop / future adapters).
@@ -62,6 +73,10 @@ pub struct App {
     pub(crate) message_store: Arc<dyn MessageStore>,
     pub(crate) approval_store: Arc<dyn ApprovalStore>,
     pub(crate) activity_store: Arc<dyn ActivityStore>,
+    pub(crate) jenkins_store: Arc<dyn JenkinsStore>,
+    pub(crate) jenkins_api: Arc<dyn JenkinsApi>,
+    pub(crate) git_store: Arc<dyn GitRepoStore>,
+    pub(crate) git_ops: Arc<dyn GitOps>,
 }
 
 impl App {
@@ -83,6 +98,10 @@ impl App {
         message_store: Arc<dyn MessageStore>,
         approval_store: Arc<dyn ApprovalStore>,
         activity_store: Arc<dyn ActivityStore>,
+        jenkins_store: Arc<dyn JenkinsStore>,
+        jenkins_api: Arc<dyn JenkinsApi>,
+        git_store: Arc<dyn GitRepoStore>,
+        git_ops: Arc<dyn GitOps>,
     ) -> Self {
         Self {
             hosts,
@@ -101,6 +120,10 @@ impl App {
             message_store,
             approval_store,
             activity_store,
+            jenkins_store,
+            jenkins_api,
+            git_store,
+            git_ops,
         }
     }
 }

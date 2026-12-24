@@ -16,6 +16,10 @@ pub enum PortError {
     Cloud(String),
     #[error("notify error: {0}")]
     Notify(String),
+    #[error("git error: {0}")]
+    Git(String),
+    #[error("jenkins error: {0}")]
+    Jenkins(String),
     #[error("io error: {0}")]
     Io(String),
 }

@@ -1,0 +1,15 @@
+[package]
+name = "mediterranean-adapter-jenkins"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "adapter_jenkins"
+
+[dependencies]
+mediterranean-domain = { workspace = true }
+mediterranean-ports = { workspace = true }
+async-trait = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
