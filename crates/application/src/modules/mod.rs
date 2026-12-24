@@ -67,6 +67,33 @@ impl App {
         name: &str,
         params: Value,
     ) -> Result<Value, AppError> {
+        self.run_module_impl(host_ref, session_id, name, params).await
+    }
+
+    /// Run a module with explicit execution options (approval id, timeout,
+    /// actor) applied to every remote command the module executes.
+    pub async fn run_module_with_options(
+        &self,
+        host_ref: &str,
+        session_id: Option<&str>,
+        name: &str,
+        params: Value,
+        options: crate::ExecOptions,
+    ) -> Result<Value, AppError> {
+        crate::exec::with_exec_options(
+            options,
+            self.run_module_impl(host_ref, session_id, name, params),
+        )
+        .await
+    }
+
+    async fn run_module_impl(
+        &self,
+        host_ref: &str,
+        session_id: Option<&str>,
+        name: &str,
+        params: Value,
+    ) -> Result<Value, AppError> {
         let params = if params.is_null() { json!({}) } else { params };
         if !params.is_object() {
             return Err(AppError::InvalidInput(

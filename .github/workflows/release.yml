@@ -57,3 +57,14 @@ jobs:
           releaseDraft: ${{ inputs.draft }}
           prerelease: false
           updaterJsonPreferNsis: true
+
+      - name: Package standalone CLI
+        run: python test/package_cli.py --include-setup
+
+      - name: Upload standalone CLI to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          gh release upload "v$version" dist/mediterranean-cli-*.zip dist/SHA256SUMS.txt --clobber

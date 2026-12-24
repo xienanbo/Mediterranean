@@ -1,6 +1,8 @@
 //! Domain layer: pure data structures, no I/O.
 
+pub mod activity;
 pub mod alert;
+pub mod approval;
 pub mod architecture;
 pub mod cloud;
 pub mod event;
@@ -11,7 +13,9 @@ pub mod module;
 pub mod policy;
 pub mod registry;
 
+pub use activity::ActivityRecord;
 pub use alert::{AlertDelivery, AlertRecord, AlertRule, NotificationChannel, NOTIFY_KINDS};
+pub use approval::ApprovalRequest;
 pub use architecture::{TopologyEdge, TopologyGraph, TopologyNode};
 pub use cloud::{
     CloudAccount, CloudCostItem, CloudCostRecord, CloudCostSummary, CloudInstance, CloudResource,

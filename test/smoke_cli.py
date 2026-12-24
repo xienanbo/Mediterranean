@@ -97,6 +97,23 @@ def expect(cond, message):
         raise AssertionError(message)
 
 
+def run_stdin(binary, stdin_text, *args, data_dir=DATA):
+    cmd = [str(binary)]
+    if data_dir is not None:
+        cmd += ["--data-dir", str(data_dir)]
+    cmd += ["--json", *args]
+    result = subprocess.run(
+        cmd, input=stdin_text, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
+    try:
+        body = json.loads(result.stdout)
+    except json.JSONDecodeError as err:
+        raise AssertionError(
+            f"invalid JSON for {args}: rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}"
+        ) from err
+    return result.returncode, body
+
+
 def main():
     binary = find_binary()
     if DATA.exists():
@@ -139,6 +156,36 @@ def main():
         expect(manifest["name"] == "mediterranean", "manifest name")
         paths = [c["path"] for c in manifest["commands"]]
         expect("exec" in paths and "host" in paths, f"manifest commands: {paths}")
+        expect(
+            {"guide", "context", "agent", "approval", "activity"} <= set(paths),
+            f"manifest AI/approval commands: {paths}",
+        )
+        expect(manifest.get("agent_doc_version"), "manifest agent_doc_version")
+        expect(
+            manifest.get("guides") and any(g["topic"] == "exec" for g in manifest["guides"]),
+            manifest.get("guides"),
+        )
+        exec_node = next(c for c in manifest["commands"] if c["path"] == "exec")
+        expect(exec_node.get("requires_policy_gate") is True, exec_node)
+        expect(exec_node.get("side_effect") == "executes_remote_command", exec_node.get("side_effect"))
+        expect(exec_node.get("idempotent") is False, exec_node.get("idempotent"))
+        expect(exec_node.get("examples"), "exec examples in manifest")
+        approval_arg = next(a for a in exec_node["args"] if a["name"] == "approval")
+        expect(approval_arg["long"] == "approval", approval_arg)
+        host_node = next(c for c in manifest["commands"] if c["path"] == "host")
+        add_node = next(c for c in host_node["subcommands"] if c["path"] == "host add")
+        expect(
+            any(a["name"] == "password" and a["sensitive"] is True for a in add_node["args"]),
+            "password arg must be marked sensitive",
+        )
+        expect(
+            any(a["name"] == "password_stdin" for a in add_node["args"]),
+            "host add must expose --password-stdin",
+        )
+        expect(
+            manifest["output_envelope"]["error"].get("hint"),
+            "error envelope documents hint",
+        )
 
         # 2. policy checks
         rc, body = run(binary, "policy", "check", "--cmd", "ls -la")
@@ -203,6 +250,124 @@ def main():
         rc, body = run(binary, "exec", "--host", "mock", "--cmd", "fail")
         expect(rc == 0 and body["data"]["stderr"] == "boom\n" and body["data"]["exit_code"] == 2, body)
 
+        # 6a. exec dry-run, output truncation, side-effect-safe stdin secret
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/a.log", "--dry-run")
+        expect(
+            rc == 0
+            and body["data"]["decision"]["decision"] == "require_confirm"
+            and body["data"]["would_execute"] is False
+            and body["data"]["requires_approval"] is True,
+            f"exec dry-run: {rc} {body}",
+        )
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "echo " + "x" * 2000, "--max-output-bytes", "100")
+        expect(
+            rc == 0
+            and body["data"]["stdout_truncated"] is True
+            and body["data"]["stderr_truncated"] is False
+            and len(body["data"]["stdout"]) == 100
+            and body["data"]["stdout_total_bytes"] == 2001,
+            f"output truncation: {body}",
+        )
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "sleep 5", "--timeout", "1")
+        expect(
+            rc == 1
+            and body["error"]["code"] == "timeout"
+            and body["error"].get("retryable") is True
+            and body["meta"]["elapsed_ms"] < 4000,
+            f"exec timeout: {rc} {body}",
+        )
+        rc, body = run_stdin(
+            binary,
+            "s3cret\n",
+            "host", "add",
+            "--name", "stdinmock",
+            "--address", "127.0.0.1",
+            "--port", str(PORT),
+            "--username", "root",
+            "--password-stdin",
+        )
+        expect(rc == 0 and body["ok"], f"host add --password-stdin: {rc} {body}")
+        expect("s3cret" not in json.dumps(body), "stdin password leaked in response")
+        rc, body = run(binary, "exec", "--host", "stdinmock", "--cmd", "echo via-stdin")
+        expect(rc == 0 and body["data"]["stdout"] == "via-stdin\n", f"stdin host exec: {rc} {body}")
+        rc, body = run(binary, "host", "remove", "stdinmock")
+        expect(rc == 0 and body["ok"], f"remove stdin host: {body}")
+
+        # 6b. AI onboarding artifacts: guide / context / agent setup+check
+        rc, body = run(binary, "guide")
+        expect(
+            rc == 0 and any(t["topic"] == "exec" for t in body["data"]["topics"]),
+            f"guide list: {rc} {body}",
+        )
+        rc, body = run(binary, "guide", "exec")
+        expect(
+            rc == 0 and "--approval" in body["data"]["content"] and "--max-output-bytes" in body["data"]["content"],
+            f"guide exec: {rc} {body}",
+        )
+        rc, body = run(binary, "guide", "approvals")
+        expect(rc == 0 and "approval_id" in body["data"]["content"], f"guide approvals: {body}")
+        rc, body = run(binary, "context")
+        expect(
+            rc == 0
+            and any(h["name"] == "mock" for h in body["data"]["hosts"])
+            and body["data"]["counts"]["hosts"] >= 1
+            and "hosts" in body["data"]["counts"],
+            f"context: {rc} {body}",
+        )
+        agent_root = ROOT / "test" / "tmp" / "smoke-agent"
+        if agent_root.exists():
+            shutil.rmtree(agent_root)
+        rc, body = run(
+            binary, "agent", "setup",
+            "--target", "claude", "--scope", "project", "--root", str(agent_root), "--dry-run",
+        )
+        expect(
+            rc == 0 and body["data"]["dry_run"] is True
+            and body["data"]["files"]
+            and all(f["action"] == "create" for f in body["data"]["files"]),
+            f"agent setup dry-run: {rc} {body}",
+        )
+        expect(not agent_root.exists(), "dry-run must not write files")
+        rc, body = run(
+            binary, "agent", "setup",
+            "--target", "claude", "--scope", "project", "--root", str(agent_root),
+        )
+        expect(
+            rc == 0 and body["ok"] and all(f["action"] == "create" for f in body["data"]["files"]),
+            f"agent setup: {rc} {body}",
+        )
+        written = [pathlib.Path(f["path"]) for f in body["data"]["files"]]
+        expect(all(p.exists() for p in written), f"agent files missing: {written}")
+        expect(any(p.name == "SKILL.md" for p in written), written)
+        expect(any(p.name == "CLAUDE.md" for p in written), written)
+        rc, body = run(
+            binary, "agent", "check", "--target", "claude", "--scope", "project", "--root", str(agent_root)
+        )
+        expect(
+            rc == 0 and body["data"]["installed"] is True and body["data"]["stale"] is False
+            and isinstance(body["data"]["on_path"], bool)
+            and "on_path_binary" in body["data"],
+            f"agent check fresh: {rc} {body}",
+        )
+        rc, body = run(
+            binary, "agent", "setup",
+            "--target", "claude", "--scope", "project", "--root", str(agent_root),
+        )
+        expect(
+            rc == 0 and all(f["action"] == "unchanged" for f in body["data"]["files"]),
+            f"agent setup idempotent: {body}",
+        )
+        rc, body = run(binary, "agent", "print", "--kind", "rules")
+        expect(rc == 0 and "confirmation_required" in body["data"]["content"], body)
+        rc, body = run(binary, "agent", "bootstrap")
+        expect(
+            rc == 0
+            and "install.ps1" in body["data"]["content"]
+            and "mediterranean-cli-x64-windows.zip" in body["data"]["content"]
+            and "{{" not in body["data"]["content"],
+            body,
+        )
+
         # 6b. alert channels & rules (delivered to a local capture HTTP server)
         rc, body = run(
             binary, "alert", "channel", "add",
@@ -240,6 +405,66 @@ def main():
         expect(rc == 4 and body["error"]["code"] == "policy_denied", f"policy denied: {rc} {body}")
         rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/a.log")
         expect(rc == 3 and body["error"]["code"] == "confirmation_required", f"needs confirm: {rc} {body}")
+        details = body["error"].get("details") or {}
+        approval_id = details.get("approval_id")
+        expect(
+            approval_id
+            and details.get("host") == "mock"
+            and details.get("command") == "rm -f /tmp/a.log"
+            and details.get("rule_id") == "confirm-rm"
+            and body["error"].get("hint"),
+            f"confirmation_required details: {body}",
+        )
+        expect(body["error"].get("retryable") is False, body["error"])
+
+        # 7.1 approval broker: list, human channel required, approval binding, single use
+        rc, body = run(binary, "approval", "list", "--pending")
+        expect(
+            rc == 0 and any(a["id"] == approval_id and a["status"] == "pending" for a in body["data"]["approvals"]),
+            f"approval list pending: {rc} {body}",
+        )
+        rc, body = run(binary, "approval", "approve", approval_id)
+        expect(
+            rc == 2 and body["error"]["code"] == "human_channel_required",
+            f"approval approve must require a human TTY: {rc} {body}",
+        )
+        # A human decided in the desktop app (recorded as decided_via=desktop).
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        now_ms = int(datetime.datetime.now().timestamp() * 1000)
+        con.execute(
+            "UPDATE approvals SET status = 'approved', decided_at = ?, decided_via = 'desktop' WHERE id = ?",
+            (now_ms, approval_id),
+        )
+        con.commit()
+        con.close()
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/a.log", "--approval", approval_id)
+        expect(rc == 0 and body["data"]["stdout"] == "mock: rm -f /tmp/a.log\n", f"approved exec: {rc} {body}")
+        # Approvals are single-use.
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/a.log", "--approval", approval_id)
+        expect(rc == 3 and body["error"]["code"] == "approval_invalid", f"approval single-use: {rc} {body}")
+        # Approvals are bound to the exact host/command/rule.
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/b.log")
+        second_id = body["error"]["details"]["approval_id"]
+        con = sqlite3.connect(DATA / "mediterranean.db")
+        con.execute(
+            "UPDATE approvals SET status = 'approved', decided_at = ?, decided_via = 'desktop' WHERE id = ?",
+            (now_ms, second_id),
+        )
+        con.commit()
+        con.close()
+        rc, body = run(binary, "exec", "--host", "mock", "--cmd", "rm -f /tmp/c.log", "--approval", second_id)
+        expect(rc == 3 and body["error"]["code"] == "approval_invalid", f"approval binding: {rc} {body}")
+        # Activity log records both the pending confirmation and successful execution.
+        rc, body = run(binary, "activity", "list", "--limit", "50")
+        kinds = [item["kind"] for item in body["data"]["activity"]]
+        expect(
+            rc == 0
+            and "confirmation_required" in kinds
+            and "policy_denied" in kinds
+            and "exec" in kinds
+            and all(item["actor"] == "cli" for item in body["data"]["activity"]),
+            f"activity list: {rc} {body}",
+        )
 
         # 7a. automatic policy_denied alert delivered with valid signature
         rc, body = run(binary, "alert", "history", "--limit", "10")

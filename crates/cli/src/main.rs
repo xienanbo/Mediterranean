@@ -1,9 +1,9 @@
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use application::AppError;
+use application::{AppError, ExecOptions};
 use async_trait::async_trait;
 use clap::{Args, Parser, Subcommand};
 use domain::{PolicyCheckInput, PolicyDecision};
@@ -11,6 +11,8 @@ use ports::{ConfirmOutcome, ConfirmRequest, Confirmer, HostKeyApprover, PortErro
 use serde::Serialize;
 use serde_json::{Value, json};
 
+mod agent;
+mod guide;
 mod manifest;
 
 const EXIT_OK: i32 = 0;
@@ -87,6 +89,106 @@ enum Commands {
     },
     /// Print the self-description manifest (JSON)
     Manifest,
+    /// Print embedded topic guides for AI/operators
+    Guide {
+        /// Topic name (omit to list available topics)
+        topic: Option<String>,
+    },
+    /// Print current workspace context (hosts, counts, pending approvals, versions)
+    Context,
+    /// Manage AI-agent onboarding files (skill, rules, memory pointer)
+    Agent {
+        #[command(subcommand)]
+        command: AgentCmd,
+    },
+    /// Review or decide pending human approval requests
+    Approval {
+        #[command(subcommand)]
+        command: ApprovalCmd,
+    },
+    /// Show recent execution activity (CLI and desktop)
+    Activity {
+        #[command(subcommand)]
+        command: ActivityCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum AgentCmd {
+    /// Generate and install the Mediterranean skill, rules block and memory pointer
+    Setup(AgentSetupArgs),
+    /// Check whether generated agent files exist and match this CLI version
+    Check(AgentCheckArgs),
+    /// Print a generated artifact without writing files
+    Print {
+        /// Artifact: skill | rules | memory | bootstrap
+        #[arg(long)]
+        kind: String,
+    },
+    /// Print the bootstrap document (same content as repo agent/bootstrap.md)
+    Bootstrap,
+}
+
+#[derive(Args, Debug)]
+struct AgentSetupArgs {
+    /// Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)
+    #[arg(long)]
+    target: Option<String>,
+    /// Scope: user (home directory) | project (current directory)
+    #[arg(long, default_value = "user")]
+    scope: String,
+    /// Show planned file changes without writing anything
+    #[arg(long)]
+    dry_run: bool,
+    /// Override the scope root directory (defaults to home dir or current dir)
+    #[arg(long, value_name = "DIR")]
+    root: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct AgentCheckArgs {
+    /// Expected target agent (optional; defaults to the installed state's target)
+    #[arg(long)]
+    target: Option<String>,
+    /// Scope: user | project
+    #[arg(long, default_value = "user")]
+    scope: String,
+    /// Override the scope root directory
+    #[arg(long, value_name = "DIR")]
+    root: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ApprovalCmd {
+    /// List approval requests (pending and recent)
+    List {
+        /// Only show pending, unexpired requests
+        #[arg(long)]
+        pending: bool,
+        /// Max records (default 50, max 200)
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Approve a pending request (interactive terminal only)
+    Approve {
+        /// Approval id from confirmation_required error.details.approval_id
+        id: String,
+    },
+    /// Deny a pending request (interactive terminal only)
+    Deny {
+        /// Approval id from confirmation_required error.details.approval_id
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ActivityCmd {
+    /// List recent execution activity
+    List {
+        /// Max records (default 100, max 500)
+        #[arg(long)]
+        limit: Option<u32>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -132,7 +234,7 @@ enum ModuleCmd {
     List,
     /// Run a module on a host (goes through the policy gate)
     Run {
-        /// Module name: system-overview | log-view | files | arthas
+        /// Module name: system-overview | log-view | files | arthas | runtime-snapshot
         name: String,
         /// Host id or name
         #[arg(long)]
@@ -140,6 +242,12 @@ enum ModuleCmd {
         /// JSON object with module parameters
         #[arg(long, default_value = "{}")]
         params: String,
+        /// Approval id obtained after a human approved a prior confirmation_required
+        #[arg(long, value_name = "ID")]
+        approval: Option<String>,
+        /// Timeout per remote command in seconds (default 120; 0 = no limit)
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
     },
 }
 
@@ -194,7 +302,10 @@ enum CloudAccountCmd {
         access_key_id: String,
         /// AccessKey Secret / SecretKey (stored encrypted)
         #[arg(long)]
-        secret_access_key: String,
+        secret_access_key: Option<String>,
+        /// Read the secret key from stdin
+        #[arg(long, conflicts_with = "secret_access_key")]
+        secret_access_key_stdin: bool,
         /// Comma-separated region list (optional; empty = provider default / auto-discover)
         #[arg(long, value_delimiter = ',')]
         regions: Vec<String>,
@@ -228,6 +339,9 @@ struct CloudAccountEditArgs {
     /// New secret key (stored encrypted; omit to keep the current one)
     #[arg(long)]
     secret_access_key: Option<String>,
+    /// Read the new secret key from stdin
+    #[arg(long, conflicts_with = "secret_access_key")]
+    secret_access_key_stdin: bool,
     /// Replace comma-separated region list (pass empty string to use provider default)
     #[arg(long, value_delimiter = ',')]
     regions: Option<Vec<String>>,
@@ -247,6 +361,9 @@ struct CloudAccountTestArgs {
     /// Secret key for an unsaved test (not saved)
     #[arg(long)]
     secret_access_key: Option<String>,
+    /// Read the test secret key from stdin
+    #[arg(long, conflicts_with = "secret_access_key")]
+    secret_access_key_stdin: bool,
     /// Comma-separated regions for the test (optional)
     #[arg(long, value_delimiter = ',')]
     regions: Vec<String>,
@@ -307,6 +424,9 @@ enum RegistrySourceCmd {
         /// Password for Nacos auth (stored encrypted)
         #[arg(long)]
         password: Option<String>,
+        /// Read the password from stdin
+        #[arg(long, conflicts_with = "password")]
+        password_stdin: bool,
     },
     /// Update a registry connection (omitted fields stay; --username "" clears auth)
     Edit(RegistrySourceEditArgs),
@@ -340,6 +460,9 @@ struct RegistrySourceEditArgs {
     /// New password (stored encrypted; omit to keep the current one)
     #[arg(long)]
     password: Option<String>,
+    /// Read the new password from stdin
+    #[arg(long, conflicts_with = "password")]
+    password_stdin: bool,
 }
 
 #[derive(Args, Debug)]
@@ -359,6 +482,9 @@ struct RegistrySourceTestArgs {
     /// Password for an unsaved test (not saved)
     #[arg(long)]
     password: Option<String>,
+    /// Read the test password from stdin
+    #[arg(long, conflicts_with = "password")]
+    password_stdin: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -414,6 +540,9 @@ enum AlertChannelCmd {
         /// Optional signing secret (stored encrypted)
         #[arg(long)]
         secret: Option<String>,
+        /// Read the signing secret from stdin
+        #[arg(long, conflicts_with = "secret")]
+        secret_stdin: bool,
     },
     /// List notification channels
     List,
@@ -471,12 +600,18 @@ struct HostAddArgs {
     /// Password (stored encrypted in the vault)
     #[arg(long)]
     password: Option<String>,
+    /// Read the password from stdin (safer than --password; keeps secrets out of argv)
+    #[arg(long, conflicts_with = "password")]
+    password_stdin: bool,
     /// Path to a private key file
     #[arg(long, value_name = "PATH")]
     identity_file: Option<PathBuf>,
     /// Passphrase for the private key
     #[arg(long)]
     passphrase: Option<String>,
+    /// Read the private-key passphrase from stdin
+    #[arg(long, conflicts_with = "passphrase")]
+    passphrase_stdin: bool,
     /// Comma-separated tags
     #[arg(long, value_delimiter = ',')]
     tags: Vec<String>,
@@ -501,12 +636,18 @@ struct HostEditArgs {
     /// Switch to password auth and store this password encrypted in the vault
     #[arg(long)]
     password: Option<String>,
+    /// Read the new password from stdin
+    #[arg(long, conflicts_with = "password")]
+    password_stdin: bool,
     /// Switch to private-key auth using this key file
     #[arg(long, value_name = "PATH")]
     identity_file: Option<PathBuf>,
     /// Passphrase for the private key (set/update; empty string clears it)
     #[arg(long)]
     passphrase: Option<String>,
+    /// Read the new passphrase from stdin
+    #[arg(long, conflicts_with = "passphrase")]
+    passphrase_stdin: bool,
     /// Replace tags (comma-separated; pass an empty string to clear)
     #[arg(long, value_delimiter = ',')]
     tags: Option<Vec<String>>,
@@ -530,12 +671,18 @@ struct HostTestArgs {
     /// Password to test (not saved)
     #[arg(long)]
     password: Option<String>,
+    /// Read the test password from stdin
+    #[arg(long, conflicts_with = "password")]
+    password_stdin: bool,
     /// Private key file to test (not saved)
     #[arg(long, value_name = "PATH")]
     identity_file: Option<PathBuf>,
     /// Passphrase for the private key (not saved)
     #[arg(long)]
     passphrase: Option<String>,
+    /// Read the test passphrase from stdin
+    #[arg(long, conflicts_with = "passphrase")]
+    passphrase_stdin: bool,
 }
 
 #[derive(Args, Debug)]
@@ -546,6 +693,18 @@ struct ExecArgs {
     /// Command to execute
     #[arg(long)]
     cmd: String,
+    /// Approval id from a prior `confirmation_required` after a human approved it
+    #[arg(long, value_name = "ID")]
+    approval: Option<String>,
+    /// Remote command timeout in seconds (default 120; 0 = no limit)
+    #[arg(long, default_value_t = 120)]
+    timeout: u64,
+    /// Truncate stdout/stderr in --json output beyond this many bytes (default 262144; 0 = no limit)
+    #[arg(long, default_value_t = 262144)]
+    max_output_bytes: usize,
+    /// Evaluate policy and print the decision without executing
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -570,7 +729,10 @@ enum VaultCmd {
         /// Secret key
         key: String,
         /// Secret value
-        value: String,
+        value: Option<String>,
+        /// Read the secret value from stdin
+        #[arg(long, conflicts_with = "value")]
+        value_stdin: bool,
     },
     /// Read a secret
     Get {
@@ -590,6 +752,9 @@ struct CliFailure {
     code: &'static str,
     exit: i32,
     message: String,
+    hint: Option<String>,
+    retryable: bool,
+    details: Option<Value>,
 }
 
 impl CliFailure {
@@ -598,30 +763,124 @@ impl CliFailure {
             code,
             exit,
             message: message.into(),
+            hint: None,
+            retryable: false,
+            details: None,
         }
+    }
+
+    fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    fn with_retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
     }
 }
 
 impl From<AppError> for CliFailure {
     fn from(err: AppError) -> Self {
-        let message = err.to_string();
         match err {
-            AppError::PolicyDenied { .. } => Self::new("policy_denied", EXIT_POLICY_DENIED, message),
-            AppError::ConfirmationRequired { .. } => {
+            AppError::PolicyDenied { rule_id, reason } => {
+                let message = format!("denied by policy ({rule_id}): {reason}");
+                Self::new("policy_denied", EXIT_POLICY_DENIED, message)
+                    .with_hint(format!(
+                        "命令被策略规则 {rule_id} 拒绝：{reason}。如实告知用户，禁止改写命令、拆分命令或换写法绕过策略。"
+                    ))
+                    .with_details(json!({ "rule_id": rule_id, "reason": reason }))
+            }
+            AppError::ConfirmationRequired {
+                rule_id,
+                reason,
+                host,
+                command,
+                approval_id,
+            } => {
+                let id_text = approval_id
+                    .clone()
+                    .unwrap_or_else(|| "<approval-id>".to_string());
+                let message = format!("confirmation required ({rule_id}): {reason}");
+                let hint = format!(
+                    "此操作需要人工确认。把 error.details 原样告诉用户：请用户在 Mediterranean 桌面端确认，或在交互终端执行 `mediterranean approval approve {id_text}`；批准后用同一条命令加 `--approval {id_text}` 重试。不要改写命令、不要重试原命令、不要尝试绕过审批。"
+                );
+                let mut details = json!({
+                    "host": host,
+                    "command": command,
+                    "rule_id": rule_id,
+                    "reason": reason,
+                    "expires_in_seconds": application::APPROVAL_TTL_SECONDS,
+                });
+                if let Some(id) = approval_id {
+                    details["approval_id"] = json!(id);
+                }
                 Self::new("confirmation_required", EXIT_NEEDS_CONFIRMATION, message)
+                    .with_hint(hint)
+                    .with_details(details)
             }
-            AppError::ConfirmationDenied { .. } => {
+            AppError::ConfirmationDenied { rule_id, reason } => {
+                let message = format!("confirmation denied ({rule_id}): {reason}");
                 Self::new("confirmation_denied", EXIT_NEEDS_CONFIRMATION, message)
+                    .with_hint("用户已拒绝该操作；不要重试或改写命令，向用户确认下一步。")
+                    .with_details(json!({ "rule_id": rule_id, "reason": reason }))
             }
-            AppError::InvalidInput(_) => Self::new("invalid_input", EXIT_INVALID_INPUT, message),
-            AppError::NotFound(_) => Self::new("not_found", EXIT_ERROR, message),
-            AppError::HostKey(_) => Self::new("host_key_error", EXIT_ERROR, message),
-            AppError::Storage(_) => Self::new("storage_error", EXIT_ERROR, message),
-            AppError::Vault(_) => Self::new("vault_error", EXIT_ERROR, message),
-            AppError::Ssh(_) => Self::new("ssh_error", EXIT_ERROR, message),
-            AppError::Internal(_) => Self::new("internal_error", EXIT_ERROR, message),
-            AppError::Cloud(_) => Self::new("cloud_error", EXIT_ERROR, message),
-            AppError::Notify(_) => Self::new("notify_error", EXIT_ERROR, message),
+            AppError::ApprovalInvalid(message) => Self::new(
+                "approval_invalid",
+                EXIT_NEEDS_CONFIRMATION,
+                format!("approval is invalid: {message}"),
+            )
+            .with_hint(
+                "审批无效：可能已过期（5 分钟）、已被使用，或与主机/命令/规则不匹配。请重新执行原命令获取新的 approval_id 并请用户批准。",
+            ),
+            AppError::Timeout(message) => Self::new(
+                "timeout",
+                EXIT_ERROR,
+                format!("command timed out: {message}"),
+            )
+            .with_hint("远程命令超时；可用 --timeout <秒> 调大（0 表示不限制），或改用更快/分页的查询。")
+            .with_retryable(true),
+            AppError::InvalidInput(message) => Self::new(
+                "invalid_input",
+                EXIT_INVALID_INPUT,
+                format!("invalid input: {message}"),
+            )
+            .with_hint("核对参数：`mediterranean manifest` 或 `mediterranean guide <topic>`；可先用 --dry-run 预演。"),
+            AppError::NotFound(message) => Self::new("not_found", EXIT_ERROR, format!("not found: {message}"))
+                .with_hint("先运行 `mediterranean --json context` 或 `mediterranean --json host list` 核对名称/ID。"),
+            AppError::HostKey(message) => Self::new(
+                "host_key_error",
+                EXIT_ERROR,
+                format!("host key error: {message}"),
+            )
+            .with_hint("主机指纹未知或不匹配。不要自行修改 known_hosts：请用户在桌面端测试连接，或在交互终端运行 `mediterranean host test <host>` 确认指纹后再重试。"),
+            AppError::Storage(message) => {
+                Self::new("storage_error", EXIT_ERROR, format!("storage error: {message}"))
+            }
+            AppError::Vault(message) => {
+                Self::new("vault_error", EXIT_ERROR, format!("vault error: {message}"))
+            }
+            AppError::Ssh(message) => Self::new("ssh_error", EXIT_ERROR, format!("ssh error: {message}"))
+                .with_hint("SSH 连接或执行失败：确认主机可达、用户名与认证配置正确，可运行 `mediterranean host test <host>` 诊断。")
+                .with_retryable(true),
+            AppError::Internal(message) => {
+                Self::new("internal_error", EXIT_ERROR, format!("internal error: {message}"))
+            }
+            AppError::Cloud(message) => {
+                Self::new("cloud_error", EXIT_ERROR, format!("cloud error: {message}"))
+                    .with_hint("云 API 调用失败：核对云账号/区域配置与网络，可用 `cloud account test` 诊断。")
+                    .with_retryable(true)
+            }
+            AppError::Notify(message) => {
+                Self::new("notify_error", EXIT_ERROR, format!("notify error: {message}"))
+                    .with_hint("通知发送失败：检查渠道 URL、密钥与网络。")
+                    .with_retryable(true)
+            }
         }
     }
 }
@@ -701,13 +960,63 @@ fn envelope_ok<T: Serialize>(data: T, started: Instant) -> Value {
     })
 }
 
-fn envelope_err(code: &str, message: &str, started: Instant) -> Value {
+fn envelope_err(failure: &CliFailure, started: Instant) -> Value {
+    let mut error = json!({
+        "code": failure.code,
+        "message": failure.message,
+        "retryable": failure.retryable,
+    });
+    if let Some(hint) = &failure.hint {
+        error["hint"] = json!(hint);
+    }
+    if let Some(details) = &failure.details {
+        error["details"] = details.clone();
+    }
     json!({
         "ok": false,
         "data": Value::Null,
-        "error": { "code": code, "message": message },
+        "error": error,
         "meta": meta(started),
     })
+}
+
+/// Read a secret from stdin, stripping only trailing CR/LF (preserves spaces).
+fn read_stdin_trimmed() -> Result<String, CliFailure> {
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, format!("read stdin: {e}")))?;
+    Ok(buf.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn stdin_secret(flag: bool) -> Result<Option<String>, CliFailure> {
+    if flag {
+        Ok(Some(read_stdin_trimmed()?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn pick_secret(
+    literal: Option<String>,
+    stdin_flag: bool,
+) -> Result<Option<String>, CliFailure> {
+    match stdin_secret(stdin_flag)? {
+        Some(value) => Ok(Some(value)),
+        None => Ok(literal),
+    }
+}
+
+fn truncate_output(text: &str, max_bytes: usize) -> (String, bool, usize) {
+    let total = text.len();
+    if max_bytes == 0 || total <= max_bytes {
+        return (text.to_string(), false, total);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true, total)
 }
 
 fn emit<T: Serialize>(
@@ -735,21 +1044,20 @@ async fn main() {
         Ok(()) => EXIT_OK,
         Err(failure) => {
             if json_mode {
-                let text = serde_json::to_string_pretty(&envelope_err(
-                    failure.code,
-                    &failure.message,
-                    started,
-                ))
-                .unwrap_or_else(|_| {
-                    format!(
-                        "{{\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"{}\"}}}}",
-                        failure.code,
-                        failure.message.replace('"', "'")
-                    )
-                });
+                let text = serde_json::to_string_pretty(&envelope_err(&failure, started))
+                    .unwrap_or_else(|_| {
+                        format!(
+                            "{{\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"{}\"}}}}",
+                            failure.code,
+                            failure.message.replace('"', "'")
+                        )
+                    });
                 println!("{text}");
             } else {
                 eprintln!("error[{}]: {}", failure.code, failure.message);
+                if let Some(hint) = &failure.hint {
+                    eprintln!("hint: {hint}");
+                }
             }
             failure.exit
         }
@@ -758,38 +1066,57 @@ async fn main() {
 }
 
 async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
-    if let Commands::Manifest = cli.command {
-        let manifest = manifest::build_manifest();
-        let text = serde_json::to_string_pretty(&manifest)
-            .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
-        println!("{text}");
-        return Ok(());
-    }
-
-    let app = bootstrap::build_app(
-        cli.data_dir.clone(),
-        Arc::new(CliConfirmer),
-        Arc::new(CliApprover),
-    )
-    .await
-    .map_err(|e| CliFailure::new("bootstrap_error", EXIT_ERROR, e.to_string()))?;
-
     let json_mode = cli.json;
+    let data_dir = cli.data_dir.clone();
     match cli.command {
-        Commands::Manifest => unreachable!("handled above"),
+        Commands::Manifest => {
+            let manifest = manifest::build_manifest();
+            let text = serde_json::to_string_pretty(&manifest)
+                .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
+            println!("{text}");
+            Ok(())
+        }
+        Commands::Guide { topic } => handle_guide(topic, json_mode, started),
+        Commands::Agent { command } => handle_agent(command, json_mode, started),
+        command => {
+            let app = bootstrap::build_app(
+                data_dir.clone(),
+                Arc::new(CliConfirmer),
+                Arc::new(CliApprover),
+            )
+            .await
+            .map_err(|e| CliFailure::new("bootstrap_error", EXIT_ERROR, e.to_string()))?;
+            run_with_app(app, command, data_dir, json_mode, started).await
+        }
+    }
+}
+
+async fn run_with_app(
+    app: Arc<application::App>,
+    command: Commands,
+    data_dir: Option<PathBuf>,
+    json_mode: bool,
+    started: Instant,
+) -> Result<(), CliFailure> {
+    match command {
+        Commands::Manifest | Commands::Guide { .. } | Commands::Agent { .. } => {
+            unreachable!("handled before app bootstrap")
+        }
         Commands::Host { command } => match command {
             HostCmd::Add(args) => {
+                let password = pick_secret(args.password, args.password_stdin)?;
+                let passphrase = pick_secret(args.passphrase, args.passphrase_stdin)?;
                 let host = app
                     .add_host(application::NewHost {
                         name: args.name,
                         address: args.address,
                         port: args.port,
                         username: args.username,
-                        password: args.password,
+                        password,
                         identity_file: args
                             .identity_file
                             .map(|p| p.to_string_lossy().into_owned()),
-                        passphrase: args.passphrase,
+                        passphrase,
                         tags: args.tags,
                     })
                     .await?;
@@ -801,6 +1128,8 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                 })?
             }
             HostCmd::Edit(args) => {
+                let password = pick_secret(args.password, args.password_stdin)?;
+                let passphrase = pick_secret(args.passphrase, args.passphrase_stdin)?;
                 let host = app
                     .update_host(
                         &args.host,
@@ -809,11 +1138,11 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             address: args.address,
                             port: args.port,
                             username: args.username,
-                            password: args.password,
+                            password,
                             identity_file: args
                                 .identity_file
                                 .map(|p| p.to_string_lossy().into_owned()),
-                            passphrase: args.passphrase,
+                            passphrase,
                             tags: args.tags,
                         },
                     )
@@ -861,6 +1190,8 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                 })?
             }
             HostCmd::Test(args) => {
+                let password = pick_secret(args.password, args.password_stdin)?;
+                let passphrase = pick_secret(args.passphrase, args.passphrase_stdin)?;
                 if let Some(address) = args.address {
                     let fingerprint = app
                         .test_connection_draft(application::TestHostInput {
@@ -868,11 +1199,11 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             address: address.clone(),
                             port: args.port.unwrap_or(22),
                             username: args.username.unwrap_or_default(),
-                            password: args.password,
+                            password,
                             identity_file: args
                                 .identity_file
                                 .map(|p| p.to_string_lossy().into_owned()),
-                            passphrase: args.passphrase,
+                            passphrase,
                         })
                         .await?;
                     emit(
@@ -931,22 +1262,69 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
             }
         },
         Commands::Exec(args) => {
-            let output = app.exec_command(&args.host, &args.cmd).await?;
-            let value = json!({
-                "host": args.host,
-                "stdout": output.stdout,
-                "stderr": output.stderr,
-                "exit_code": output.exit_code,
-            });
-            if json_mode {
-                emit(json_mode, value, started, |_| {})?;
+            if args.dry_run {
+                let host = app.resolve_host(&args.host).await?;
+                let input = PolicyCheckInput {
+                    command: args.cmd.clone(),
+                    host_name: Some(host.name.clone()),
+                    host_tags: host.tags.clone(),
+                };
+                let decision = app.check_policy(&input);
+                let requires_approval = matches!(decision, PolicyDecision::RequireConfirm { .. });
+                emit(
+                    json_mode,
+                    json!({
+                        "host": host.name,
+                        "command": args.cmd,
+                        "decision": decision,
+                        "would_execute": matches!(decision, PolicyDecision::Allow),
+                        "requires_approval": requires_approval,
+                    }),
+                    started,
+                    |value| {
+                        println!(
+                            "host: {}\ndecision: {}\nwould_execute: {}",
+                            value["host"], value["decision"], value["would_execute"]
+                        );
+                    },
+                )?
             } else {
-                print!("{}", output.stdout);
-                if !output.stderr.is_empty() {
-                    eprint!("{}", output.stderr);
-                }
-                if output.exit_code != 0 {
-                    eprintln!("[remote exit code: {}]", output.exit_code);
+                let options = ExecOptions {
+                    approval_id: args.approval,
+                    timeout: if args.timeout == 0 {
+                        None
+                    } else {
+                        Some(Duration::from_secs(args.timeout))
+                    },
+                    actor: Some("cli".to_string()),
+                };
+                let output = app
+                    .exec_command_with_options(&args.host, None, &args.cmd, options)
+                    .await?;
+                let (stdout, stdout_truncated, stdout_total_bytes) =
+                    truncate_output(&output.stdout, args.max_output_bytes);
+                let (stderr, stderr_truncated, stderr_total_bytes) =
+                    truncate_output(&output.stderr, args.max_output_bytes);
+                let value = json!({
+                    "host": args.host,
+                    "stdout": stdout,
+                    "stdout_truncated": stdout_truncated,
+                    "stdout_total_bytes": stdout_total_bytes,
+                    "stderr": stderr,
+                    "stderr_truncated": stderr_truncated,
+                    "stderr_total_bytes": stderr_total_bytes,
+                    "exit_code": output.exit_code,
+                });
+                if json_mode {
+                    emit(json_mode, value, started, |_| {})?;
+                } else {
+                    print!("{}", output.stdout);
+                    if !output.stderr.is_empty() {
+                        eprint!("{}", output.stderr);
+                    }
+                    if output.exit_code != 0 {
+                        eprintln!("[remote exit code: {}]", output.exit_code);
+                    }
                 }
             }
         }
@@ -999,7 +1377,21 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
             }
         },
         Commands::Vault { command } => match command {
-            VaultCmd::Set { key, value } => {
+            VaultCmd::Set {
+                key,
+                value,
+                value_stdin,
+            } => {
+                let value = match pick_secret(value, value_stdin)? {
+                    Some(value) => value,
+                    None => {
+                        return Err(CliFailure::new(
+                            "invalid_input",
+                            EXIT_INVALID_INPUT,
+                            "secret value is required (pass VALUE or use --value-stdin)",
+                        ));
+                    }
+                };
                 app.vault_set(&key, &value).await?;
                 emit(
                     json_mode,
@@ -1116,7 +1508,13 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     },
                 )?
             }
-            ModuleCmd::Run { name, host, params } => {
+            ModuleCmd::Run {
+                name,
+                host,
+                params,
+                approval,
+                timeout,
+            } => {
                 let parsed: Value = serde_json::from_str(&params).map_err(|e| {
                     CliFailure::new(
                         "invalid_input",
@@ -1131,7 +1529,18 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                         "--params must be a JSON object",
                     ));
                 }
-                let result = app.run_module(&host, &name, parsed).await?;
+                let options = ExecOptions {
+                    approval_id: approval,
+                    timeout: if timeout == 0 {
+                        None
+                    } else {
+                        Some(Duration::from_secs(timeout))
+                    },
+                    actor: Some("cli".to_string()),
+                };
+                let result = app
+                    .run_module_with_options(&host, None, &name, parsed, options)
+                    .await?;
                 emit(json_mode, result, started, |result| {
                     println!("{}", serde_json::to_string_pretty(result).unwrap_or_default());
                 })?
@@ -1144,8 +1553,17 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     provider,
                     access_key_id,
                     secret_access_key,
+                    secret_access_key_stdin,
                     regions,
                 } => {
+                    let secret_access_key = pick_secret(secret_access_key, secret_access_key_stdin)?
+                        .ok_or_else(|| {
+                            CliFailure::new(
+                                "invalid_input",
+                                EXIT_INVALID_INPUT,
+                                "--secret-access-key or --secret-access-key-stdin is required",
+                            )
+                        })?;
                     let account = app
                         .add_cloud_account(application::NewCloudAccount {
                             name,
@@ -1171,6 +1589,8 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     })?
                 }
                 CloudAccountCmd::Edit(args) => {
+                    let secret_access_key =
+                        pick_secret(args.secret_access_key, args.secret_access_key_stdin)?;
                     let account = app
                         .update_cloud_account(
                             &args.reference,
@@ -1178,7 +1598,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                                 name: args.name,
                                 provider: args.provider,
                                 access_key_id: args.access_key_id,
-                                secret_access_key: args.secret_access_key,
+                                secret_access_key,
                                 regions: args.regions,
                             },
                         )
@@ -1228,10 +1648,12 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     })?
                 }
                 CloudAccountCmd::Test(args) => {
+                    let secret_access_key =
+                        pick_secret(args.secret_access_key, args.secret_access_key_stdin)?;
                     let saved = args.reference.is_some()
                         && args.provider.is_none()
                         && args.access_key_id.is_none()
-                        && args.secret_access_key.is_none()
+                        && secret_access_key.is_none()
                         && args.regions.is_empty();
                     let message = if saved {
                         let reference = args.reference.clone().unwrap_or_default();
@@ -1251,7 +1673,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             existing_id: Some(reference),
                             provider,
                             access_key_id,
-                            secret_access_key: args.secret_access_key,
+                            secret_access_key: secret_access_key.clone(),
                             regions,
                         })
                         .await?
@@ -1274,7 +1696,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             existing_id: None,
                             provider,
                             access_key_id,
-                            secret_access_key: args.secret_access_key,
+                            secret_access_key,
                             regions: args.regions,
                         })
                         .await?
@@ -1380,7 +1802,9 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     server_url,
                     username,
                     password,
+                    password_stdin,
                 } => {
+                    let password = pick_secret(password, password_stdin)?;
                     let source = app
                         .add_registry_source(application::NewRegistrySource {
                             name,
@@ -1402,6 +1826,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     })?
                 }
                 RegistrySourceCmd::Edit(args) => {
+                    let password = pick_secret(args.password, args.password_stdin)?;
                     let source = app
                         .update_registry_source(
                             &args.reference,
@@ -1410,7 +1835,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                                 provider: args.provider,
                                 server_url: args.server_url,
                                 username: args.username,
-                                password: args.password,
+                                password,
                             },
                         )
                         .await?;
@@ -1455,11 +1880,12 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     })?
                 }
                 RegistrySourceCmd::Test(args) => {
+                    let password = pick_secret(args.password, args.password_stdin)?;
                     let saved = args.reference.is_some()
                         && args.provider.is_none()
                         && args.server_url.is_none()
                         && args.username.is_none()
-                        && args.password.is_none();
+                        && password.is_none();
                     let message = if saved {
                         let reference = args.reference.clone().unwrap_or_default();
                         app.test_registry_source(&reference).await?
@@ -1472,7 +1898,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                             provider,
                             server_url,
                             username: args.username,
-                            password: args.password,
+                            password: password.clone(),
                         })
                         .await?
                     } else {
@@ -1490,7 +1916,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                                 .unwrap_or_else(|| "nacos".to_string()),
                             server_url,
                             username: args.username,
-                            password: args.password,
+                            password,
                         })
                         .await?
                     };
@@ -1657,7 +2083,9 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                     kind,
                     url,
                     secret,
+                    secret_stdin,
                 } => {
+                    let secret = pick_secret(secret, secret_stdin)?;
                     let channel = app
                         .add_notification_channel(application::NewChannel {
                             name,
@@ -1849,6 +2277,395 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
                 )?
             }
         },
+        Commands::Context => {
+            let hosts = app.list_hosts().await?;
+            let cloud_accounts = app.list_cloud_accounts().await?;
+            let registry_sources = app.list_registry_sources().await?;
+            let alert_rules = app.list_alert_rules().await?;
+            let pending = app.pending_approvals().await?;
+            let rules = app.policy_rules();
+            let agent = agent::user_status();
+            let resolved_data_dir = data_dir
+                .clone()
+                .or_else(|| bootstrap::default_data_dir().ok())
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let host_items: Vec<Value> = hosts
+                .iter()
+                .map(|host| {
+                    json!({
+                        "id": host.id,
+                        "name": host.name,
+                        "address": host.address,
+                        "port": host.port,
+                        "username": host.username,
+                        "tags": host.tags,
+                        "managed_by": host.managed_by,
+                    })
+                })
+                .collect();
+            let pending_items: Vec<Value> = pending
+                .iter()
+                .map(|item| {
+                    json!({
+                        "id": item.id,
+                        "kind": item.kind,
+                        "target": item.target,
+                        "rule_id": item.rule_id,
+                        "reason": item.reason,
+                        "created_at": item.created_at,
+                        "expires_at": item.expires_at,
+                    })
+                })
+                .collect();
+            let context = json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "agent_doc_version": agent::AGENT_DOC_VERSION,
+                "data_dir": resolved_data_dir.clone(),
+                "hosts": host_items,
+                "counts": {
+                    "hosts": hosts.len(),
+                    "cloud_accounts": cloud_accounts.len(),
+                    "registry_sources": registry_sources.len(),
+                    "alert_rules": alert_rules.len(),
+                    "policy_rules": rules.len(),
+                    "pending_approvals": pending.len(),
+                },
+                "pending_approvals": pending_items,
+                "agent": agent,
+                "notes": [
+                    "Credentials are never included in this response.",
+                    "Use `mediterranean manifest` and `mediterranean guide <topic>` for command details."
+                ],
+            });
+            emit(json_mode, &context, started, |ctx| {
+                println!(
+                    "Mediterranean CLI v{} (agent doc v{})  data_dir: {}",
+                    env!("CARGO_PKG_VERSION"),
+                    agent::AGENT_DOC_VERSION,
+                    resolved_data_dir
+                );
+                println!(
+                    "hosts: {}  cloud_accounts: {}  registry_sources: {}  alert_rules: {}  pending_approvals: {}",
+                    hosts.len(),
+                    cloud_accounts.len(),
+                    registry_sources.len(),
+                    alert_rules.len(),
+                    pending.len()
+                );
+                for host in &hosts {
+                    println!(
+                        "  {}  {}@{}:{}  [{}]{}",
+                        host.name,
+                        host.username,
+                        host.address,
+                        host.port,
+                        host.tags.join(","),
+                        if host.is_cloud_managed() { "  [cloud-managed]" } else { "" }
+                    );
+                }
+                let _ = ctx;
+            })?
+        }
+        Commands::Approval { command } => match command {
+            ApprovalCmd::List { pending, limit } => {
+                let approvals = app.list_approvals(pending, limit).await?;
+                emit(
+                    json_mode,
+                    json!({ "approvals": &approvals }),
+                    started,
+                    |_| {
+                        if approvals.is_empty() {
+                            println!("no approval requests");
+                        }
+                        for item in &approvals {
+                            let expires = chrono::DateTime::from_timestamp_millis(item.expires_at)
+                                .map(|t| t.to_rfc3339())
+                                .unwrap_or_default();
+                            println!(
+                                "{}  [{}]  {}  rule={}  expires={}\n  command: {}",
+                                item.id, item.status, item.target, item.rule_id, expires, item.command
+                            );
+                        }
+                    },
+                )?
+            }
+            ApprovalCmd::Approve { id } => {
+                decide_approval_interactive(&app, &id, true, json_mode, started).await?
+            }
+            ApprovalCmd::Deny { id } => {
+                decide_approval_interactive(&app, &id, false, json_mode, started).await?
+            }
+        },
+        Commands::Activity { command } => match command {
+            ActivityCmd::List { limit } => {
+                let records = app.list_activity(limit).await?;
+                emit(
+                    json_mode,
+                    json!({ "activity": &records }),
+                    started,
+                    |_| {
+                        if records.is_empty() {
+                            println!("no activity yet");
+                        }
+                        for record in &records {
+                            let ts = chrono::DateTime::from_timestamp_millis(record.ts)
+                                .map(|t| t.to_rfc3339())
+                                .unwrap_or_default();
+                            println!(
+                                "{}  [{}]  {}  {}  {}  exit={}  {}",
+                                ts,
+                                record.actor,
+                                record.kind,
+                                record.target,
+                                if record.ok { "ok" } else { "fail" },
+                                record
+                                    .exit_code
+                                    .map(|code| code.to_string())
+                                    .unwrap_or_else(|| "-".to_string()),
+                                record.summary
+                            );
+                        }
+                    },
+                )?
+            }
+        },
     }
+    Ok(())
+}
+
+fn handle_guide(
+    topic: Option<String>,
+    json_mode: bool,
+    started: Instant,
+) -> Result<(), CliFailure> {
+    match topic {
+        None => {
+            let topics: Vec<Value> = guide::topics()
+                .iter()
+                .map(|item| json!({ "topic": item.name, "summary": item.summary }))
+                .collect();
+            if json_mode {
+                let data = json!({
+                    "topics": topics,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "agent_doc_version": agent::AGENT_DOC_VERSION,
+                });
+                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
+                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
+                println!("{text}");
+            } else {
+                println!("可用主题（mediterranean guide <topic>）：");
+                for item in guide::topics() {
+                    println!("  {:<10} {}", item.name, item.summary);
+                }
+            }
+            Ok(())
+        }
+        Some(topic) => {
+            let content = guide::content(&topic).ok_or_else(|| {
+                CliFailure::new(
+                    "not_found",
+                    EXIT_ERROR,
+                    format!("unknown guide topic '{topic}'"),
+                )
+                .with_hint(format!("可用主题：{}", guide::topic_names().join(", ")))
+            })?;
+            if json_mode {
+                let data = json!({
+                    "topic": topic,
+                    "content": content,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "agent_doc_version": agent::AGENT_DOC_VERSION,
+                });
+                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
+                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
+                println!("{text}");
+            } else {
+                print!("{content}");
+                if !content.ends_with('\n') {
+                    println!();
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn handle_agent(
+    command: AgentCmd,
+    json_mode: bool,
+    started: Instant,
+) -> Result<(), CliFailure> {
+    match command {
+        AgentCmd::Setup(args) => {
+            let scope = agent::Scope::parse(&args.scope).map_err(|e| {
+                CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
+                    .with_hint("--scope 可选：user, project")
+            })?;
+            let target = match args.target.as_deref() {
+                Some(value) => agent::Target::parse(value).map_err(|e| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
+                        .with_hint(format!("--target 可选：{}", agent::Target::ALL.join(", ")))
+                })?,
+                None => {
+                    let root = agent::resolve_root(scope, args.root.as_deref())
+                        .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
+                    agent::Target::detect(&root)
+                }
+            };
+            let result = agent::setup(target, scope, args.root.as_deref(), args.dry_run)
+                .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
+            emit(json_mode, &result, started, |result| {
+                println!(
+                    "{} agent files (target={}, scope={}, root={}){}",
+                    if result.dry_run { "Would write" } else { "Wrote" },
+                    result.target,
+                    result.scope,
+                    result.root,
+                    if result.dry_run { " [dry-run]" } else { "" }
+                );
+                for file in &result.files {
+                    println!(
+                        "  [{}] {} ({} bytes) - {}",
+                        file.action, file.path, file.bytes, file.note
+                    );
+                }
+                if !result.dry_run {
+                    println!("state: {}", result.state_path);
+                }
+            })?
+        }
+        AgentCmd::Check(args) => {
+            let target = match args.target.as_deref() {
+                Some(value) => Some(agent::Target::parse(value).map_err(|e| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
+                })?),
+                None => None,
+            };
+            let scope = agent::Scope::parse(&args.scope).map_err(|e| {
+                CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
+                    .with_hint("--scope 可选：user, project")
+            })?;
+            let result = agent::check(target, scope, args.root.as_deref())
+                .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
+            emit(json_mode, &result, started, |result| {
+                println!(
+                    "installed: {}  stale: {}  cli_changed: {}  cli: {}  agent_doc: {}  on_path: {}",
+                    result.installed,
+                    result.stale,
+                    result.cli_changed,
+                    result.cli_version,
+                    result.agent_doc_version,
+                    result.on_path
+                );
+                if result.stale {
+                    println!("run: {}", result.command);
+                }
+            })?
+        }
+        AgentCmd::Print { kind } => {
+            let content = agent::print_kind(&kind)
+                .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
+            if json_mode {
+                let data = json!({
+                    "kind": kind,
+                    "content": content,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "agent_doc_version": agent::AGENT_DOC_VERSION,
+                });
+                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
+                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
+                println!("{text}");
+            } else {
+                print!("{content}");
+                if !content.ends_with('\n') {
+                    println!();
+                }
+            }
+        }
+        AgentCmd::Bootstrap => {
+            let content = agent::bootstrap_md();
+            if json_mode {
+                let data = json!({
+                    "kind": "bootstrap",
+                    "content": content,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "agent_doc_version": agent::AGENT_DOC_VERSION,
+                });
+                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
+                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
+                println!("{text}");
+            } else {
+                print!("{content}");
+                if !content.ends_with('\n') {
+                    println!();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn decide_approval_interactive(
+    app: &Arc<application::App>,
+    id: &str,
+    approve: bool,
+    json_mode: bool,
+    started: Instant,
+) -> Result<(), CliFailure> {
+    if !std::io::stdin().is_terminal() {
+        return Err(CliFailure::new(
+            "human_channel_required",
+            EXIT_INVALID_INPUT,
+            "approval decisions must be made by a human in an interactive terminal (or the desktop app)",
+        )
+        .with_hint(
+            "请用户在交互终端执行该命令，或打开 Mediterranean 桌面端确认待审批请求；AI 不应也无法代替用户批准。",
+        ));
+    }
+    let request = app.get_approval(id).await?.ok_or_else(|| {
+        CliFailure::new("not_found", EXIT_ERROR, format!("approval '{id}' not found"))
+    })?;
+    if request.status != "pending" {
+        return Err(CliFailure::new(
+            "invalid_input",
+            EXIT_INVALID_INPUT,
+            format!("approval '{id}' is already {}", request.status),
+        )
+        .with_hint("该审批已处理或已过期。"));
+    }
+    let expires = chrono::DateTime::from_timestamp_millis(request.expires_at)
+        .map(|t| t.to_rfc3339())
+        .unwrap_or_default();
+    println!();
+    println!("[approval {}]", request.id);
+    println!("  kind:    {}", request.kind);
+    println!("  target:  {}", request.target);
+    println!("  command: {}", request.command);
+    println!("  rule:    {} - {}", request.rule_id, request.reason);
+    println!("  expires: {expires}");
+    print!(
+        "{}该操作吗? [y/N]: ",
+        if approve { "批准" } else { "拒绝" }
+    );
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| {
+        CliFailure::new("invalid_input", EXIT_INVALID_INPUT, format!("read stdin: {e}"))
+    })?;
+    let confirmed = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    if !confirmed {
+        println!("已取消，未做更改。");
+        return Ok(());
+    }
+    let updated = if approve {
+        app.approve_approval(id, "tty").await?
+    } else {
+        app.deny_approval(id, "tty").await?
+    };
+    emit(json_mode, &updated, started, |request| {
+        println!("approval {} is now {}", request.id, request.status);
+    })?;
     Ok(())
 }

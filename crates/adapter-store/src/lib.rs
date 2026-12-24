@@ -7,13 +7,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use domain::{
-    AlertDelivery, AlertRecord, AlertRule, AuthMethod, CloudAccount, CloudCostItem,
-    CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost, MessageActionMeta,
-    MessageCounts, MessageFilter, MessageLevel, MessageRecord, NotificationChannel,
-    RegistryConfig, RegistrySource, ServiceInstance,
+    ActivityRecord, AlertDelivery, AlertRecord, AlertRule, ApprovalRequest, AuthMethod,
+    CloudAccount, CloudCostItem, CloudCostRecord, CloudInstance, CloudResource, Host, KnownHost,
+    MessageActionMeta, MessageCounts, MessageFilter, MessageLevel, MessageRecord,
+    NotificationChannel, RegistryConfig, RegistrySource, ServiceInstance,
 };
 use ports::{
-    AlertStore, CloudStore, HostRepository, KnownHostsStore, MessageStore, PortError, RegistryStore,
+    ActivityStore, AlertStore, ApprovalStore, CloudStore, HostRepository, KnownHostsStore,
+    MessageStore, NewActivity, PortError, RegistryStore,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
@@ -314,6 +315,56 @@ impl SqliteStore {
             .execute(&pool)
             .await
             .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS approvals (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                command TEXT NOT NULL,
+                rule_id TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                decided_at INTEGER,
+                decided_via TEXT,
+                consumed_at INTEGER
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_approvals_status
+             ON approvals(status, created_at DESC)",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                command TEXT,
+                ok INTEGER NOT NULL,
+                exit_code INTEGER,
+                summary TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity(ts DESC, id DESC)",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
 
         Ok(Self { pool })
     }
@@ -1546,6 +1597,183 @@ impl MessageStore for SqliteStore {
     }
 }
 
+fn row_to_approval(row: &sqlx::sqlite::SqliteRow) -> Result<ApprovalRequest, PortError> {
+    Ok(ApprovalRequest {
+        id: row.try_get("id").map_err(storage_err)?,
+        kind: row.try_get("kind").map_err(storage_err)?,
+        target: row.try_get("target").map_err(storage_err)?,
+        command: row.try_get("command").map_err(storage_err)?,
+        rule_id: row.try_get("rule_id").map_err(storage_err)?,
+        reason: row.try_get("reason").map_err(storage_err)?,
+        status: row.try_get("status").map_err(storage_err)?,
+        created_at: row.try_get("created_at").map_err(storage_err)?,
+        expires_at: row.try_get("expires_at").map_err(storage_err)?,
+        decided_at: row.try_get("decided_at").map_err(storage_err)?,
+        decided_via: row.try_get("decided_via").map_err(storage_err)?,
+        consumed_at: row.try_get("consumed_at").map_err(storage_err)?,
+    })
+}
+
+#[async_trait]
+impl ApprovalStore for SqliteStore {
+    async fn insert_approval(&self, request: &ApprovalRequest) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO approvals (id, kind, target, command, rule_id, reason, status,
+                created_at, expires_at, decided_at, decided_via, consumed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&request.id)
+        .bind(&request.kind)
+        .bind(&request.target)
+        .bind(&request.command)
+        .bind(&request.rule_id)
+        .bind(&request.reason)
+        .bind(&request.status)
+        .bind(request.created_at)
+        .bind(request.expires_at)
+        .bind(request.decided_at)
+        .bind(&request.decided_via)
+        .bind(request.consumed_at)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn get_approval(&self, id: &str) -> Result<Option<ApprovalRequest>, PortError> {
+        let row = sqlx::query("SELECT * FROM approvals WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        row.as_ref().map(row_to_approval).transpose()
+    }
+
+    async fn list_approvals(
+        &self,
+        pending_only: bool,
+        limit: u32,
+    ) -> Result<Vec<ApprovalRequest>, PortError> {
+        let rows = if pending_only {
+            let now = Utc::now().timestamp_millis();
+            sqlx::query(
+                "SELECT * FROM approvals
+                 WHERE status = 'pending' AND expires_at > ?
+                 ORDER BY created_at DESC LIMIT ?",
+            )
+            .bind(now)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?
+        } else {
+            sqlx::query("SELECT * FROM approvals ORDER BY created_at DESC LIMIT ?")
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage_err)?
+        };
+        rows.iter().map(row_to_approval).collect()
+    }
+
+    async fn decide_approval(
+        &self,
+        id: &str,
+        approve: bool,
+        via: &str,
+        now_ms: i64,
+    ) -> Result<Option<ApprovalRequest>, PortError> {
+        let status = if approve { "approved" } else { "denied" };
+        sqlx::query(
+            "UPDATE approvals
+             SET status = ?, decided_at = ?, decided_via = ?
+             WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(status)
+        .bind(now_ms)
+        .bind(via)
+        .bind(id)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        self.get_approval(id).await
+    }
+
+    async fn consume_approval(
+        &self,
+        id: &str,
+        kind: &str,
+        target: &str,
+        command: &str,
+        rule_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, PortError> {
+        let result = sqlx::query(
+            "UPDATE approvals
+             SET status = 'consumed', consumed_at = ?
+             WHERE id = ? AND status = 'approved' AND consumed_at IS NULL
+               AND expires_at > ? AND kind = ? AND target = ? AND command = ? AND rule_id = ?",
+        )
+        .bind(now_ms)
+        .bind(id)
+        .bind(now_ms)
+        .bind(kind)
+        .bind(target)
+        .bind(command)
+        .bind(rule_id)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+fn row_to_activity(row: &sqlx::sqlite::SqliteRow) -> Result<ActivityRecord, PortError> {
+    Ok(ActivityRecord {
+        id: row.try_get("id").map_err(storage_err)?,
+        ts: row.try_get("ts").map_err(storage_err)?,
+        actor: row.try_get("actor").map_err(storage_err)?,
+        kind: row.try_get("kind").map_err(storage_err)?,
+        target: row.try_get("target").map_err(storage_err)?,
+        command: row.try_get("command").map_err(storage_err)?,
+        ok: row.try_get::<i64, _>("ok").map_err(storage_err)? != 0,
+        exit_code: row.try_get("exit_code").map_err(storage_err)?,
+        summary: row.try_get("summary").map_err(storage_err)?,
+    })
+}
+
+#[async_trait]
+impl ActivityStore for SqliteStore {
+    async fn append_activity(&self, record: &NewActivity) -> Result<i64, PortError> {
+        let result = sqlx::query(
+            "INSERT INTO activity (ts, actor, kind, target, command, ok, exit_code, summary)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(record.ts)
+        .bind(&record.actor)
+        .bind(&record.kind)
+        .bind(&record.target)
+        .bind(&record.command)
+        .bind(if record.ok { 1i64 } else { 0i64 })
+        .bind(record.exit_code)
+        .bind(&record.summary)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(result.last_insert_rowid())
+    }
+
+    async fn list_activity(&self, limit: u32) -> Result<Vec<ActivityRecord>, PortError> {
+        let rows = sqlx::query("SELECT * FROM activity ORDER BY ts DESC, id DESC LIMIT ?")
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_activity).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1653,6 +1881,146 @@ mod tests {
         assert!(store.delete_message("solo").await.unwrap());
         assert!(!store.delete_message("solo").await.unwrap());
         assert!(store.get_message("solo").await.unwrap().is_none());
+
+        store.close().await;
+        cleanup(&path);
+    }
+
+    #[tokio::test]
+    async fn approval_lifecycle_and_activity_log() {
+        let path = temp_db_path("approvals");
+        let store = SqliteStore::connect(&path).await.expect("connect");
+        let now = Utc::now().timestamp_millis();
+        let req = |id: &str, cmd: &str, status: &str, expires_at: i64| ApprovalRequest {
+            id: id.to_string(),
+            kind: "exec".to_string(),
+            target: "web-1".to_string(),
+            command: cmd.to_string(),
+            rule_id: "confirm-rm".to_string(),
+            reason: "删除文件或目录".to_string(),
+            status: status.to_string(),
+            created_at: now,
+            expires_at,
+            decided_at: None,
+            decided_via: None,
+            consumed_at: None,
+        };
+        store
+            .insert_approval(&req("a1", "rm -f /tmp/a.log", "pending", now + 60_000))
+            .await
+            .unwrap();
+        store
+            .insert_approval(&req("old", "rm -f /tmp/b.log", "pending", now - 1))
+            .await
+            .unwrap();
+
+        // Pending list excludes expired requests.
+        let pending = store.list_approvals(true, 50).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, "a1");
+        assert_eq!(store.list_approvals(false, 50).await.unwrap().len(), 2);
+
+        // Cannot consume before approval.
+        assert!(
+            !store
+                .consume_approval("a1", "exec", "web-1", "rm -f /tmp/a.log", "confirm-rm", now)
+                .await
+                .unwrap()
+        );
+        // Expired request cannot be approved.
+        assert!(
+            store
+                .decide_approval("old", true, "desktop", now)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+                == "pending"
+        );
+
+        let approved = store
+            .decide_approval("a1", true, "desktop", now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(approved.status, "approved");
+        assert_eq!(approved.decided_via.as_deref(), Some("desktop"));
+        // Second decision is a no-op (no longer pending).
+        assert_eq!(
+            store
+                .decide_approval("a1", false, "desktop", now)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "approved"
+        );
+
+        // Binding must match host, command and rule exactly; expiry applies.
+        assert!(
+            !store
+                .consume_approval("a1", "exec", "web-2", "rm -f /tmp/a.log", "confirm-rm", now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .consume_approval("a1", "exec", "web-1", "rm -f /tmp", "confirm-rm", now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .consume_approval("a1", "exec", "web-1", "rm -f /tmp/a.log", "confirm-sudo", now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .consume_approval("a1", "exec", "web-1", "rm -f /tmp/a.log", "confirm-rm", now + 60_000)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .consume_approval("a1", "exec", "web-1", "rm -f /tmp/a.log", "confirm-rm", now)
+                .await
+                .unwrap()
+        );
+        // Single use.
+        assert!(
+            !store
+                .consume_approval("a1", "exec", "web-1", "rm -f /tmp/a.log", "confirm-rm", now)
+                .await
+                .unwrap()
+        );
+        let consumed = store.get_approval("a1").await.unwrap().unwrap();
+        assert_eq!(consumed.status, "consumed");
+        assert_eq!(consumed.consumed_at, Some(now));
+
+        // Activity log is newest-first and bounded.
+        for i in 0..5 {
+            let id = store
+                .append_activity(&NewActivity {
+                    ts: 1_000 + i,
+                    actor: "cli".to_string(),
+                    kind: "exec".to_string(),
+                    target: "web-1".to_string(),
+                    command: Some(format!("echo {i}")),
+                    ok: i % 2 == 0,
+                    exit_code: Some(i as i32),
+                    summary: format!("s{i}"),
+                })
+                .await
+                .unwrap();
+            assert!(id > 0);
+        }
+        let activity = store.list_activity(3).await.unwrap();
+        assert_eq!(activity.len(), 3);
+        assert_eq!(activity[0].summary, "s4");
+        assert!(activity[0].ok);
+        assert!(!activity[1].ok);
+        assert_eq!(activity[0].actor, "cli");
 
         store.close().await;
         cleanup(&path);

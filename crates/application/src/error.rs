@@ -21,9 +21,19 @@ pub enum AppError {
     #[error("denied by policy ({rule_id}): {reason}")]
     PolicyDenied { rule_id: String, reason: String },
     #[error("confirmation required ({rule_id}): {reason}")]
-    ConfirmationRequired { rule_id: String, reason: String },
+    ConfirmationRequired {
+        rule_id: String,
+        reason: String,
+        host: String,
+        command: String,
+        approval_id: Option<String>,
+    },
     #[error("confirmation denied ({rule_id}): {reason}")]
     ConfirmationDenied { rule_id: String, reason: String },
+    #[error("approval is invalid: {0}")]
+    ApprovalInvalid(String),
+    #[error("command timed out: {0}")]
+    Timeout(String),
     #[error("internal error: {0}")]
     Internal(String),
 }

@@ -2,6 +2,7 @@
 //! This crate never depends on a concrete adapter.
 
 mod alert;
+mod approval;
 mod architecture;
 mod cloud;
 mod error;
@@ -18,6 +19,7 @@ mod vault;
 mod verifier;
 
 pub use alert::{AlertEvent, AlertTriggerResult, NewAlertRule, NewChannel};
+pub use approval::APPROVAL_TTL_SECONDS;
 pub use cloud::{
     CloudAccountUpdate, CloudInstanceWithLink, CloudSyncResult, NewCloudAccount,
     TestCloudAccountInput,
@@ -28,6 +30,7 @@ pub use registry::{
 };
 pub use error::AppError;
 pub use event_bus::EventBus;
+pub use exec::ExecOptions;
 pub use hosts::{HostUpdate, NewHost, TestHostInput};
 pub use import::{ImportSkip, ImportSummary};
 pub use modules::builtin_modules;
@@ -36,9 +39,9 @@ pub use verifier::KnownHostsVerifier;
 use std::sync::Arc;
 
 use ports::{
-    AlertStore, CloudProvider, CloudStore, Confirmer, CredentialVault, EventSink, HostRepository,
-    KnownHostsStore, MessageStore, Notifier, PolicyEngine, RegistryProvider, RegistryStore,
-    Transport,
+    ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer,
+    CredentialVault, EventSink, HostRepository, KnownHostsStore, MessageStore, Notifier,
+    PolicyEngine, RegistryProvider, RegistryStore, Transport,
 };
 
 /// Composition root handle passed to shells (CLI / desktop / future adapters).
@@ -57,6 +60,8 @@ pub struct App {
     pub(crate) alert_store: Arc<dyn AlertStore>,
     pub(crate) notifiers: Vec<Arc<dyn Notifier>>,
     pub(crate) message_store: Arc<dyn MessageStore>,
+    pub(crate) approval_store: Arc<dyn ApprovalStore>,
+    pub(crate) activity_store: Arc<dyn ActivityStore>,
 }
 
 impl App {
@@ -76,6 +81,8 @@ impl App {
         alert_store: Arc<dyn AlertStore>,
         notifiers: Vec<Arc<dyn Notifier>>,
         message_store: Arc<dyn MessageStore>,
+        approval_store: Arc<dyn ApprovalStore>,
+        activity_store: Arc<dyn ActivityStore>,
     ) -> Self {
         Self {
             hosts,
@@ -92,6 +99,8 @@ impl App {
             alert_store,
             notifiers,
             message_store,
+            approval_store,
+            activity_store,
         }
     }
 }

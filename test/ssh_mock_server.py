@@ -96,6 +96,12 @@ class MockServer(paramiko.ServerInterface):
             out, err = cmd[5:] + "\n", ""
         elif cmd == "fail":
             out, err, code = "", "boom\n", 2
+        elif cmd.startswith("sleep "):
+            try:
+                time.sleep(float(cmd.split()[1]))
+            except (ValueError, IndexError):
+                pass
+            out, err = "done\n", ""
         else:
             out, err = f"mock: {cmd}\n", ""
         if out:

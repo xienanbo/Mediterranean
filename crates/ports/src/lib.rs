@@ -1,6 +1,8 @@
 //! Ports layer: trait contracts between the application core and adapters.
 
 pub mod alert;
+pub mod approval;
+pub mod audit;
 pub mod cloud;
 pub mod error;
 pub mod events;
@@ -13,6 +15,8 @@ pub mod transport;
 pub mod vault;
 
 pub use alert::{AlertStore, NotificationMessage, Notifier};
+pub use approval::ApprovalStore;
+pub use audit::{ActivityStore, NewActivity};
 pub use cloud::{CloudCredentials, CloudProvider, CloudStore};
 pub use error::PortError;
 pub use events::EventSink;

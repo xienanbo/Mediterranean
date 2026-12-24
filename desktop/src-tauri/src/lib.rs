@@ -3,16 +3,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use application::{
-    AlertTriggerResult, CloudAccountUpdate, CloudInstanceWithLink, CloudSyncResult, HostUpdate,
-    ImportSummary, NewAlertRule, NewChannel, NewCloudAccount, NewHost, NewRegistrySource,
-    RegistrySourceUpdate, RegistrySyncResult, ServiceInstanceWithLink, ServiceSummary,
-    TestCloudAccountInput, TestHostInput, TestRegistrySourceInput,
+    AlertTriggerResult, CloudAccountUpdate, CloudInstanceWithLink, CloudSyncResult, ExecOptions,
+    HostUpdate, ImportSummary, NewAlertRule, NewChannel, NewCloudAccount, NewHost,
+    NewRegistrySource, RegistrySourceUpdate, RegistrySyncResult, ServiceInstanceWithLink,
+    ServiceSummary, TestCloudAccountInput, TestHostInput, TestRegistrySourceInput,
 };
 use async_trait::async_trait;
 use domain::{
-    AlertRecord, AlertRule, ArchitectureRuntime, CloudAccount, CloudCostRecord, CloudResource,
-    Host, KnownHost, MessageCounts, MessageFilter, MessagePage, MessageRecord, ModuleInfo,
-    NotificationChannel, PolicyRule, RegistryConfig, RegistrySource, TopologyGraph,
+    ActivityRecord, AlertRecord, AlertRule, ApprovalRequest, ArchitectureRuntime, CloudAccount,
+    CloudCostRecord, CloudResource, Host, KnownHost, MessageCounts, MessageFilter, MessagePage,
+    MessageRecord, ModuleInfo, NotificationChannel, PolicyRule, RegistryConfig, RegistrySource,
+    TopologyGraph,
 };
 use ports::{
     ConfirmOutcome, ConfirmRequest, Confirmer, HostKeyApprover, PortError, ShellInput, ShellOutput,
@@ -719,7 +720,17 @@ async fn run_module(
 ) -> Result<serde_json::Value, String> {
     state
         .app
-        .run_module_with_session(&host_ref, session_id.as_deref(), &name, params)
+        .run_module_with_options(
+            &host_ref,
+            session_id.as_deref(),
+            &name,
+            params,
+            ExecOptions {
+                approval_id: None,
+                timeout: None,
+                actor: Some("desktop".to_string()),
+            },
+        )
         .await
         .map_err(|e| e.to_string())
 }
@@ -763,7 +774,16 @@ async fn exec_command(
 ) -> Result<serde_json::Value, String> {
     let output = state
         .app
-        .exec_command_with_session(&host_ref, session_id.as_deref(), &command)
+        .exec_command_with_options(
+            &host_ref,
+            session_id.as_deref(),
+            &command,
+            ExecOptions {
+                approval_id: None,
+                timeout: None,
+                actor: Some("desktop".to_string()),
+            },
+        )
         .await
         .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
@@ -983,6 +1003,54 @@ async fn message_counts(state: State<'_, DesktopState>) -> Result<MessageCounts,
 }
 
 // ---------------------------------------------------------------------------
+// Human approval queue (requests created by CLI/AI calls) & activity log
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn list_pending_approvals(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<ApprovalRequest>, String> {
+    state
+        .app
+        .pending_approvals()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn respond_approval(
+    state: State<'_, DesktopState>,
+    id: String,
+    approved: bool,
+) -> Result<ApprovalRequest, String> {
+    if approved {
+        state
+            .app
+            .approve_approval(&id, "desktop")
+            .await
+            .map_err(|e| e.to_string())
+    } else {
+        state
+            .app
+            .deny_approval(&id, "desktop")
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+async fn list_activity(
+    state: State<'_, DesktopState>,
+    limit: Option<u32>,
+) -> Result<Vec<ActivityRecord>, String> {
+    state
+        .app
+        .list_activity(limit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1066,7 +1134,10 @@ pub fn run() {
             mark_messages_by_key_read,
             delete_message,
             clear_read_messages,
-            message_counts
+            message_counts,
+            list_pending_approvals,
+            respond_approval,
+            list_activity
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mediterranean");

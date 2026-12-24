@@ -1,9 +1,14 @@
 {
+  "agent_doc_version": "1",
   "commands": [
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "host",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [
@@ -14,6 +19,7 @@
               "name": "name",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "NAME"
@@ -25,6 +31,7 @@
               "name": "address",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "ADDRESS"
@@ -36,6 +43,7 @@
               "name": "port",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PORT"
@@ -47,6 +55,7 @@
               "name": "username",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "USERNAME"
@@ -58,9 +67,25 @@
               "name": "password",
               "possible_values": [],
               "required": false,
+              "sensitive": true,
               "short": null,
               "takes_value": true,
               "value_name": "PASSWORD"
+            },
+            {
+              "global": false,
+              "help": "Read the password from stdin (safer than --password; keeps secrets out of argv)",
+              "long": "password-stdin",
+              "name": "password_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": true,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PASSWORD_STDIN"
             },
             {
               "global": false,
@@ -69,6 +94,7 @@
               "name": "identity_file",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PATH"
@@ -80,9 +106,25 @@
               "name": "passphrase",
               "possible_values": [],
               "required": false,
+              "sensitive": true,
               "short": null,
               "takes_value": true,
               "value_name": "PASSPHRASE"
+            },
+            {
+              "global": false,
+              "help": "Read the private-key passphrase from stdin",
+              "long": "passphrase-stdin",
+              "name": "passphrase_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": true,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PASSPHRASE_STDIN"
             },
             {
               "global": false,
@@ -91,13 +133,23 @@
               "name": "tags",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "TAGS"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "printf '%s' \"$PASS\" | mediterranean --json host add --name web-1 --address 10.0.0.1 --port 22 --username root --password-stdin --tags prod,web",
+            "mediterranean --json host add --name web-1 --address 10.0.0.1 --username root --identity-file ~/.ssh/id_ed25519"
+          ],
+          "idempotent": false,
+          "notes": "Prefer --password-stdin / --passphrase-stdin over literal --password/--passphrase to keep secrets out of argv and shell history.",
           "path": "host add",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Register a host"
         },
@@ -110,6 +162,7 @@
               "name": "host",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "HOST"
@@ -121,6 +174,7 @@
               "name": "name",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "NAME"
@@ -132,6 +186,7 @@
               "name": "address",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "ADDRESS"
@@ -143,6 +198,7 @@
               "name": "port",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PORT"
@@ -154,6 +210,7 @@
               "name": "username",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "USERNAME"
@@ -165,9 +222,25 @@
               "name": "password",
               "possible_values": [],
               "required": false,
+              "sensitive": true,
               "short": null,
               "takes_value": true,
               "value_name": "PASSWORD"
+            },
+            {
+              "global": false,
+              "help": "Read the new password from stdin",
+              "long": "password-stdin",
+              "name": "password_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": true,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PASSWORD_STDIN"
             },
             {
               "global": false,
@@ -176,6 +249,7 @@
               "name": "identity_file",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PATH"
@@ -187,9 +261,25 @@
               "name": "passphrase",
               "possible_values": [],
               "required": false,
+              "sensitive": true,
               "short": null,
               "takes_value": true,
               "value_name": "PASSPHRASE"
+            },
+            {
+              "global": false,
+              "help": "Read the new passphrase from stdin",
+              "long": "passphrase-stdin",
+              "name": "passphrase_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": true,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PASSPHRASE_STDIN"
             },
             {
               "global": false,
@@ -198,21 +288,41 @@
               "name": "tags",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "TAGS"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json host edit web-1 --tags prod,web",
+            "printf '%s' \"$NEW_PASS\" | mediterranean --json host edit web-1 --password-stdin"
+          ],
+          "idempotent": false,
+          "notes": "Prefer --password-stdin / --passphrase-stdin over literal --password/--passphrase to keep secrets out of argv and shell history.",
           "path": "host edit",
+          "requires_human_confirmation": false,
           "requires_vault": true,
           "risk": "medium",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Update an existing host (only provided fields change; omitted credentials keep the current one)"
         },
         {
           "args": [],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "hosts": "array of Host (id, name, address, port, username, tags, auth, managed_by, ...)"
+          },
+          "examples": [
+            "mediterranean --json host list"
+          ],
+          "idempotent": true,
           "path": "host list",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List hosts"
         },
@@ -225,13 +335,21 @@
               "name": "host",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "HOST"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json host remove web-1"
+          ],
+          "idempotent": false,
           "path": "host remove",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Remove a host"
         },
@@ -244,6 +362,7 @@
               "name": "host",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "HOST"
@@ -255,6 +374,7 @@
               "name": "address",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "ADDRESS"
@@ -266,6 +386,7 @@
               "name": "port",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PORT"
@@ -277,6 +398,7 @@
               "name": "username",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "USERNAME"
@@ -288,9 +410,25 @@
               "name": "password",
               "possible_values": [],
               "required": false,
+              "sensitive": true,
               "short": null,
               "takes_value": true,
               "value_name": "PASSWORD"
+            },
+            {
+              "global": false,
+              "help": "Read the test password from stdin",
+              "long": "password-stdin",
+              "name": "password_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": true,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PASSWORD_STDIN"
             },
             {
               "global": false,
@@ -299,6 +437,7 @@
               "name": "identity_file",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PATH"
@@ -310,14 +449,39 @@
               "name": "passphrase",
               "possible_values": [],
               "required": false,
+              "sensitive": true,
               "short": null,
               "takes_value": true,
               "value_name": "PASSPHRASE"
+            },
+            {
+              "global": false,
+              "help": "Read the test passphrase from stdin",
+              "long": "passphrase-stdin",
+              "name": "passphrase_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": true,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PASSPHRASE_STDIN"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json host test web-1",
+            "mediterranean --json host test --address 10.0.0.1 --port 22 --username root --password-stdin"
+          ],
+          "idempotent": true,
+          "notes": "On an unknown host key, an interactive terminal is required to trust the fingerprint; non-interactive callers get host_key_error and must ask the user. Prefer --password-stdin / --passphrase-stdin over literal secrets.",
           "path": "host test",
           "requires_host_key_trust": true,
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "connects_remote",
           "subcommands": [],
           "summary": "Test SSH connectivity and host key verification (saved host, or unsaved parameters with --address)"
         },
@@ -330,13 +494,21 @@
               "name": "file",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PATH"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json host import"
+          ],
+          "idempotent": false,
           "path": "host import",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Import hosts from an OpenSSH config file (default: ~/.ssh/config)"
         }
@@ -352,6 +524,7 @@
           "name": "host",
           "possible_values": [],
           "required": true,
+          "sensitive": false,
           "short": null,
           "takes_value": true,
           "value_name": "HOST"
@@ -363,22 +536,99 @@
           "name": "cmd",
           "possible_values": [],
           "required": true,
+          "sensitive": false,
           "short": null,
           "takes_value": true,
           "value_name": "CMD"
+        },
+        {
+          "global": false,
+          "help": "Approval id from a prior `confirmation_required` after a human approved it",
+          "long": "approval",
+          "name": "approval",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "ID"
+        },
+        {
+          "global": false,
+          "help": "Remote command timeout in seconds (default 120; 0 = no limit)",
+          "long": "timeout",
+          "name": "timeout",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "TIMEOUT"
+        },
+        {
+          "global": false,
+          "help": "Truncate stdout/stderr in --json output beyond this many bytes (default 262144; 0 = no limit)",
+          "long": "max-output-bytes",
+          "name": "max_output_bytes",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "MAX_OUTPUT_BYTES"
+        },
+        {
+          "global": false,
+          "help": "Evaluate policy and print the decision without executing",
+          "long": "dry-run",
+          "name": "dry_run",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": false,
+          "value_name": "DRY_RUN"
         }
       ],
+      "confirmation_mode": "policy_gate",
+      "data_schema": {
+        "exit_code": "i32 (remote command exit code; 0 does not mean the CLI exit code)",
+        "host": "string",
+        "stderr": "string",
+        "stderr_total_bytes": "u64",
+        "stderr_truncated": "bool",
+        "stdout": "string (truncated when stdout_truncated is true)",
+        "stdout_total_bytes": "u64",
+        "stdout_truncated": "bool"
+      },
+      "examples": [
+        "mediterranean --json exec --host web-1 --cmd 'systemctl status nginx'",
+        "mediterranean --json exec --host web-1 --cmd 'uptime' --dry-run",
+        "mediterranean --json exec --host web-1 --cmd 'rm -f /tmp/a.log'",
+        "mediterranean --json exec --host web-1 --cmd 'rm -f /tmp/a.log' --approval <approval-id>"
+      ],
+      "idempotent": false,
+      "notes": "Goes through policy gate + host-key trust. On require_confirm non-interactive calls return exit 3 confirmation_required with error.details.approval_id; retry the exact same host/command with --approval <id> after a human approves. Never rewrite commands to bypass a deny.",
       "path": "exec",
       "requires_host_key_trust": true,
+      "requires_human_confirmation": false,
       "requires_policy_gate": true,
       "risk": "high",
+      "side_effect": "executes_remote_command",
       "subcommands": [],
       "summary": "Execute a command on a host (goes through the policy gate)"
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "policy",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [
@@ -389,6 +639,7 @@
               "name": "cmd",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "CMD"
@@ -400,20 +651,36 @@
               "name": "host",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "HOST"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json policy check --cmd 'rm -rf /'",
+            "mediterranean --json policy check --cmd 'systemctl restart nginx' --host web-1"
+          ],
+          "idempotent": true,
           "path": "policy check",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "Check a command against the policy without executing it"
         },
         {
           "args": [],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json policy list"
+          ],
+          "idempotent": true,
           "path": "policy list",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List all active policy rules"
         }
@@ -422,8 +689,12 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "vault",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [
@@ -434,6 +705,7 @@
               "name": "key",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "KEY"
@@ -444,14 +716,34 @@
               "long": null,
               "name": "value",
               "possible_values": [],
-              "required": true,
+              "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "VALUE"
+            },
+            {
+              "global": false,
+              "help": "Read the secret value from stdin",
+              "long": "value-stdin",
+              "name": "value_stdin",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "VALUE_STDIN"
             }
           ],
+          "confirmation_mode": "none",
+          "idempotent": false,
           "path": "vault set",
+          "requires_human_confirmation": false,
           "risk": "high",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Store a secret"
         },
@@ -464,13 +756,19 @@
               "name": "key",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "KEY"
             }
           ],
+          "confirmation_mode": "none",
+          "idempotent": true,
+          "notes": "Prints plaintext secrets. AI/agent callers must not use this.",
           "path": "vault get",
+          "requires_human_confirmation": false,
           "risk": "high",
+          "side_effect": "reads_secret",
           "subcommands": [],
           "summary": "Read a secret"
         },
@@ -483,20 +781,32 @@
               "name": "key",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "KEY"
             }
           ],
+          "confirmation_mode": "none",
+          "idempotent": false,
           "path": "vault delete",
+          "requires_human_confirmation": false,
           "risk": "high",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Delete a secret"
         },
         {
           "args": [],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json vault list"
+          ],
+          "idempotent": true,
           "path": "vault list",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List secret keys (values are never listed)"
         }
@@ -505,13 +815,24 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "known-hosts",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json known-hosts list"
+          ],
+          "idempotent": true,
           "path": "known-hosts list",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List trusted host key fingerprints"
         },
@@ -524,6 +845,7 @@
               "name": "host",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "HOST"
@@ -535,13 +857,21 @@
               "name": "port",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PORT"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json known-hosts remove 10.0.0.1 --port 22"
+          ],
+          "idempotent": false,
           "path": "known-hosts remove",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "modifies_local_state",
           "subcommands": [],
           "summary": "Forget a trusted host key fingerprint"
         }
@@ -550,13 +880,24 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "module",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json module list"
+          ],
+          "idempotent": true,
           "path": "module list",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List built-in modules with their parameters (self-describing)"
         },
@@ -564,11 +905,12 @@
           "args": [
             {
               "global": false,
-              "help": "Module name: system-overview | log-view | files | arthas",
+              "help": "Module name: system-overview | log-view | files | arthas | runtime-snapshot",
               "long": null,
               "name": "name",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "NAME"
@@ -580,6 +922,7 @@
               "name": "host",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "HOST"
@@ -591,15 +934,53 @@
               "name": "params",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PARAMS"
+            },
+            {
+              "global": false,
+              "help": "Approval id obtained after a human approved a prior confirmation_required",
+              "long": "approval",
+              "name": "approval",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ID"
+            },
+            {
+              "global": false,
+              "help": "Timeout per remote command in seconds (default 120; 0 = no limit)",
+              "long": "timeout",
+              "name": "timeout",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "TIMEOUT"
             }
           ],
+          "confirmation_mode": "policy_gate",
+          "data_schema": {
+            "note": "module-specific JSON object; see `mediterranean --json module list`"
+          },
+          "examples": [
+            "mediterranean --json module run system-overview --host web-1",
+            "mediterranean --json module run log-view --host web-1 --params '{\"path\":\"/var/log/app.log\",\"lines\":200}'",
+            "mediterranean --json module run files --host web-1 --params '{\"action\":\"list\",\"path\":\"/\"}'"
+          ],
+          "idempotent": false,
+          "notes": "Every remote command inside a module goes through the same policy gate; approval and timeout flags apply to each inner command.",
           "path": "module run",
           "requires_host_key_trust": true,
+          "requires_human_confirmation": false,
           "requires_policy_gate": true,
           "risk": "high",
+          "side_effect": "executes_remote_command",
           "subcommands": [],
           "summary": "Run a module on a host (goes through the policy gate)"
         }
@@ -608,13 +989,21 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "cloud",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [],
+          "confirmation_mode": "none",
+          "idempotent": true,
           "path": "cloud account",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [
             {
               "args": [
@@ -625,6 +1014,7 @@
                   "name": "name",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "NAME"
@@ -636,6 +1026,7 @@
                   "name": "provider",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PROVIDER"
@@ -647,6 +1038,7 @@
                   "name": "access_key_id",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "ACCESS_KEY_ID"
@@ -657,10 +1049,26 @@
                   "long": "secret-access-key",
                   "name": "secret_access_key",
                   "possible_values": [],
-                  "required": true,
+                  "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SECRET_ACCESS_KEY"
+                },
+                {
+                  "global": false,
+                  "help": "Read the secret key from stdin",
+                  "long": "secret-access-key-stdin",
+                  "name": "secret_access_key_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "SECRET_ACCESS_KEY_STDIN"
                 },
                 {
                   "global": false,
@@ -669,13 +1077,21 @@
                   "name": "regions",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REGIONS"
                 }
               ],
+              "confirmation_mode": "none",
+              "examples": [
+                "printf '%s' \"$SECRET\" | mediterranean --json cloud account add --name ali-prod --provider aliyun --access-key-id AKID --secret-access-key-stdin --regions cn-hangzhou"
+              ],
+              "idempotent": false,
               "path": "cloud account add",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Add a cloud account (secret key is stored encrypted in the vault)"
             },
@@ -688,6 +1104,7 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
@@ -699,6 +1116,7 @@
                   "name": "name",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "NAME"
@@ -710,6 +1128,7 @@
                   "name": "provider",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PROVIDER"
@@ -721,6 +1140,7 @@
                   "name": "access_key_id",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "ACCESS_KEY_ID"
@@ -732,9 +1152,25 @@
                   "name": "secret_access_key",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SECRET_ACCESS_KEY"
+                },
+                {
+                  "global": false,
+                  "help": "Read the new secret key from stdin",
+                  "long": "secret-access-key-stdin",
+                  "name": "secret_access_key_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "SECRET_ACCESS_KEY_STDIN"
                 },
                 {
                   "global": false,
@@ -743,20 +1179,35 @@
                   "name": "regions",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REGIONS"
                 }
               ],
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json cloud account edit ali-prod --regions cn-hangzhou,cn-shanghai"
+              ],
+              "idempotent": false,
               "path": "cloud account edit",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Update an existing cloud account (omitted secret keeps the stored one)"
             },
             {
               "args": [],
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json cloud account list"
+              ],
+              "idempotent": true,
               "path": "cloud account list",
+              "requires_human_confirmation": false,
               "risk": "low",
+              "side_effect": "none",
               "subcommands": [],
               "summary": "List cloud accounts"
             },
@@ -769,13 +1220,18 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
                 }
               ],
+              "confirmation_mode": "none",
+              "idempotent": false,
               "path": "cloud account remove",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Remove a cloud account (also deletes its synced instances/costs and secret)"
             },
@@ -788,6 +1244,7 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
@@ -799,6 +1256,7 @@
                   "name": "provider",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PROVIDER"
@@ -810,6 +1268,7 @@
                   "name": "access_key_id",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "ACCESS_KEY_ID"
@@ -821,9 +1280,25 @@
                   "name": "secret_access_key",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SECRET_ACCESS_KEY"
+                },
+                {
+                  "global": false,
+                  "help": "Read the test secret key from stdin",
+                  "long": "secret-access-key-stdin",
+                  "name": "secret_access_key_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "SECRET_ACCESS_KEY_STDIN"
                 },
                 {
                   "global": false,
@@ -832,14 +1307,22 @@
                   "name": "regions",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REGIONS"
                 }
               ],
               "calls_external_api": true,
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json cloud account test ali-prod"
+              ],
+              "idempotent": true,
               "path": "cloud account test",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "calls_external_api",
               "subcommands": [],
               "summary": "Test cloud API connectivity (saved account, or unsaved parameters)"
             }
@@ -855,6 +1338,7 @@
               "name": "account",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "ACCOUNT"
@@ -866,14 +1350,22 @@
               "name": "period",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PERIOD"
             }
           ],
           "calls_external_api": true,
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json cloud sync --account ali-prod"
+          ],
+          "idempotent": false,
           "path": "cloud sync",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "calls_external_api_and_updates_cache",
           "subcommands": [],
           "summary": "Sync cloud instances (and optionally cost for a period) for one or all accounts"
         },
@@ -886,13 +1378,21 @@
               "name": "account",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "ACCOUNT"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json cloud instances --account ali-prod"
+          ],
+          "idempotent": true,
           "path": "cloud instances",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List synced cloud instances and their auto-linked hosts"
         },
@@ -905,6 +1405,7 @@
               "name": "account",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "ACCOUNT"
@@ -916,6 +1417,7 @@
               "name": "period",
               "possible_values": [],
               "required": true,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "PERIOD"
@@ -930,14 +1432,22 @@
                 "false"
               ],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": false,
               "value_name": "REFRESH"
             }
           ],
           "calls_external_api": true,
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json cloud cost --account ali-prod --period 2026-11"
+          ],
+          "idempotent": true,
           "path": "cloud cost",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "reads_external_api_and_cache",
           "subcommands": [],
           "summary": "Query cloud account cost for a billing period (YYYY-MM)"
         }
@@ -946,13 +1456,21 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "registry",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [],
+          "confirmation_mode": "none",
+          "idempotent": true,
           "path": "registry source",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [
             {
               "args": [
@@ -963,6 +1481,7 @@
                   "name": "name",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "NAME"
@@ -974,6 +1493,7 @@
                   "name": "provider",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PROVIDER"
@@ -985,6 +1505,7 @@
                   "name": "server_url",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SERVER_URL"
@@ -996,6 +1517,7 @@
                   "name": "username",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "USERNAME"
@@ -1007,13 +1529,36 @@
                   "name": "password",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PASSWORD"
+                },
+                {
+                  "global": false,
+                  "help": "Read the password from stdin",
+                  "long": "password-stdin",
+                  "name": "password_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "PASSWORD_STDIN"
                 }
               ],
+              "confirmation_mode": "none",
+              "examples": [
+                "printf '%s' \"$NACOS_PASS\" | mediterranean --json registry source add --name nacos-prod --server-url http://127.0.0.1:8848 --username nacos --password-stdin"
+              ],
+              "idempotent": false,
               "path": "registry source add",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Add a registry connection (namespaces/groups are discovered on sync; password is stored encrypted)"
             },
@@ -1026,6 +1571,7 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
@@ -1037,6 +1583,7 @@
                   "name": "name",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "NAME"
@@ -1048,6 +1595,7 @@
                   "name": "provider",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PROVIDER"
@@ -1059,6 +1607,7 @@
                   "name": "server_url",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SERVER_URL"
@@ -1070,6 +1619,7 @@
                   "name": "username",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "USERNAME"
@@ -1081,20 +1631,47 @@
                   "name": "password",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PASSWORD"
+                },
+                {
+                  "global": false,
+                  "help": "Read the new password from stdin",
+                  "long": "password-stdin",
+                  "name": "password_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "PASSWORD_STDIN"
                 }
               ],
+              "confirmation_mode": "none",
+              "idempotent": false,
               "path": "registry source edit",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Update a registry connection (omitted fields stay; --username \"\" clears auth)"
             },
             {
               "args": [],
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json registry source list"
+              ],
+              "idempotent": true,
               "path": "registry source list",
+              "requires_human_confirmation": false,
               "risk": "low",
+              "side_effect": "none",
               "subcommands": [],
               "summary": "List registry sources"
             },
@@ -1107,13 +1684,18 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
                 }
               ],
+              "confirmation_mode": "none",
+              "idempotent": false,
               "path": "registry source remove",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Remove a registry source (also deletes synced instances and secret)"
             },
@@ -1126,6 +1708,7 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
@@ -1137,6 +1720,7 @@
                   "name": "provider",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PROVIDER"
@@ -1148,6 +1732,7 @@
                   "name": "server_url",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SERVER_URL"
@@ -1159,6 +1744,7 @@
                   "name": "username",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "USERNAME"
@@ -1170,14 +1756,37 @@
                   "name": "password",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "PASSWORD"
+                },
+                {
+                  "global": false,
+                  "help": "Read the test password from stdin",
+                  "long": "password-stdin",
+                  "name": "password_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "PASSWORD_STDIN"
                 }
               ],
               "calls_external_api": true,
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json registry source test nacos-prod"
+              ],
+              "idempotent": true,
               "path": "registry source test",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "calls_external_api",
               "subcommands": [],
               "summary": "Test registry connectivity (saved source, or unsaved parameters)"
             }
@@ -1193,14 +1802,22 @@
               "name": "source",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "SOURCE"
             }
           ],
           "calls_external_api": true,
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json registry sync --source nacos-prod"
+          ],
+          "idempotent": false,
           "path": "registry sync",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "calls_external_api_and_updates_cache",
           "subcommands": [],
           "summary": "Sync services/instances for one or all registry sources"
         },
@@ -1213,13 +1830,21 @@
               "name": "source",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "SOURCE"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json registry services --source nacos-prod"
+          ],
+          "idempotent": true,
           "path": "registry services",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List synced services with instance counts"
         },
@@ -1232,13 +1857,21 @@
               "name": "source",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "SOURCE"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json registry instances --source nacos-prod"
+          ],
+          "idempotent": true,
           "path": "registry instances",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List synced service instances and their linked hosts"
         },
@@ -1251,6 +1884,7 @@
               "name": "source",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "SOURCE"
@@ -1262,13 +1896,21 @@
               "name": "namespace",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "NAMESPACE"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json registry configs --source nacos-prod"
+          ],
+          "idempotent": true,
           "path": "registry configs",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "List synced configuration items (Nacos config center)"
         }
@@ -1277,21 +1919,39 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "architecture",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json architecture graph"
+          ],
+          "idempotent": true,
           "path": "architecture graph",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "Print the unified architecture graph (nodes + edges) as JSON"
         },
         {
           "args": [],
           "calls_external_api": true,
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json architecture runtime"
+          ],
+          "idempotent": true,
           "path": "architecture runtime",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "calls_external_api",
           "subcommands": [],
           "summary": "Collect current runtime metrics (cloud monitor + SSH) and live traffic"
         }
@@ -1300,13 +1960,21 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
       "path": "alert",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [
         {
           "args": [],
+          "confirmation_mode": "none",
+          "idempotent": true,
           "path": "alert channel",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [
             {
               "args": [
@@ -1317,6 +1985,7 @@
                   "name": "name",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "NAME"
@@ -1328,6 +1997,7 @@
                   "name": "kind",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "KIND"
@@ -1339,6 +2009,7 @@
                   "name": "url",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "URL"
@@ -1350,20 +2021,50 @@
                   "name": "secret",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": true,
                   "short": null,
                   "takes_value": true,
                   "value_name": "SECRET"
+                },
+                {
+                  "global": false,
+                  "help": "Read the signing secret from stdin",
+                  "long": "secret-stdin",
+                  "name": "secret_stdin",
+                  "possible_values": [
+                    "true",
+                    "false"
+                  ],
+                  "required": false,
+                  "sensitive": true,
+                  "short": null,
+                  "takes_value": false,
+                  "value_name": "SECRET_STDIN"
                 }
               ],
+              "confirmation_mode": "none",
+              "examples": [
+                "printf '%s' \"$SIGN\" | mediterranean --json alert channel add --name ops-hook --kind webhook --url https://example.com/hook --secret-stdin"
+              ],
+              "idempotent": false,
               "path": "alert channel add",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Add a notification channel (secret is stored encrypted in the vault)"
             },
             {
               "args": [],
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json alert channel list"
+              ],
+              "idempotent": true,
               "path": "alert channel list",
+              "requires_human_confirmation": false,
               "risk": "low",
+              "side_effect": "none",
               "subcommands": [],
               "summary": "List notification channels"
             },
@@ -1376,13 +2077,18 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
                 }
               ],
+              "confirmation_mode": "none",
+              "idempotent": false,
               "path": "alert channel remove",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Remove a notification channel (also deletes its secret)"
             }
@@ -1391,8 +2097,12 @@
         },
         {
           "args": [],
+          "confirmation_mode": "none",
+          "idempotent": true,
           "path": "alert rule",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [
             {
               "args": [
@@ -1403,6 +2113,7 @@
                   "name": "name",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "NAME"
@@ -1414,6 +2125,7 @@
                   "name": "event_types",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "EVENT_TYPES"
@@ -1425,6 +2137,7 @@
                   "name": "channels",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "CHANNELS"
@@ -1436,6 +2149,7 @@
                   "name": "cooldown",
                   "possible_values": [],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "COOLDOWN"
@@ -1450,20 +2164,35 @@
                     "false"
                   ],
                   "required": false,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": false,
                   "value_name": "DISABLED"
                 }
               ],
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json alert rule add --name policy-denied --event-types policy_denied --channels ops-hook --cooldown 300"
+              ],
+              "idempotent": false,
               "path": "alert rule add",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Add an alert rule"
             },
             {
               "args": [],
+              "confirmation_mode": "none",
+              "examples": [
+                "mediterranean --json alert rule list"
+              ],
+              "idempotent": true,
               "path": "alert rule list",
+              "requires_human_confirmation": false,
               "risk": "low",
+              "side_effect": "none",
               "subcommands": [],
               "summary": "List alert rules"
             },
@@ -1476,13 +2205,18 @@
                   "name": "reference",
                   "possible_values": [],
                   "required": true,
+                  "sensitive": false,
                   "short": null,
                   "takes_value": true,
                   "value_name": "REFERENCE"
                 }
               ],
+              "confirmation_mode": "none",
+              "idempotent": false,
               "path": "alert rule remove",
+              "requires_human_confirmation": false,
               "risk": "medium",
+              "side_effect": "modifies_local_state",
               "subcommands": [],
               "summary": "Remove an alert rule"
             }
@@ -1498,6 +2232,7 @@
               "name": "channel",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "CHANNEL"
@@ -1509,14 +2244,22 @@
               "name": "message",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "MESSAGE"
             }
           ],
           "calls_external_api": true,
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json alert test --message 'smoke test'"
+          ],
+          "idempotent": false,
           "path": "alert test",
+          "requires_human_confirmation": false,
           "risk": "medium",
+          "side_effect": "sends_external_notification",
           "subcommands": [],
           "summary": "Send a test alert (through rules; or directly to a channel with --channel)"
         },
@@ -1529,13 +2272,21 @@
               "name": "limit",
               "possible_values": [],
               "required": false,
+              "sensitive": false,
               "short": null,
               "takes_value": true,
               "value_name": "LIMIT"
             }
           ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean --json alert history --limit 20"
+          ],
+          "idempotent": true,
           "path": "alert history",
+          "requires_human_confirmation": false,
           "risk": "low",
+          "side_effect": "none",
           "subcommands": [],
           "summary": "Show alert history"
         }
@@ -1544,25 +2295,482 @@
     },
     {
       "args": [],
+      "confirmation_mode": "none",
+      "examples": [
+        "mediterranean manifest"
+      ],
+      "idempotent": true,
       "path": "manifest",
+      "requires_human_confirmation": false,
       "risk": "low",
+      "side_effect": "none",
       "subcommands": [],
       "summary": "Print the self-description manifest (JSON)"
+    },
+    {
+      "args": [
+        {
+          "global": false,
+          "help": "Topic name (omit to list available topics)",
+          "long": null,
+          "name": "topic",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "TOPIC"
+        }
+      ],
+      "confirmation_mode": "none",
+      "data_schema": {
+        "agent_doc_version": "string",
+        "content": "string (when a topic is given)",
+        "topic": "string | null (list mode)",
+        "version": "string"
+      },
+      "examples": [
+        "mediterranean guide",
+        "mediterranean guide exec",
+        "mediterranean --json guide approvals"
+      ],
+      "idempotent": true,
+      "path": "guide",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [],
+      "summary": "Print embedded topic guides for AI/operators"
+    },
+    {
+      "args": [],
+      "confirmation_mode": "none",
+      "data_schema": {
+        "agent": "AgentCheckResult | null",
+        "agent_doc_version": "string",
+        "counts": "{ hosts, cloud_accounts, registry_sources, alert_rules, policy_rules, pending_approvals }",
+        "data_dir": "string",
+        "hosts": "array of { id, name, address, port, username, tags, managed_by }",
+        "pending_approvals": "array of ApprovalRequest",
+        "version": "string"
+      },
+      "examples": [
+        "mediterranean --json context"
+      ],
+      "idempotent": true,
+      "path": "context",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [],
+      "summary": "Print current workspace context (hosts, counts, pending approvals, versions)"
+    },
+    {
+      "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
+      "path": "agent",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)",
+              "long": "target",
+              "name": "target",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "TARGET"
+            },
+            {
+              "global": false,
+              "help": "Scope: user (home directory) | project (current directory)",
+              "long": "scope",
+              "name": "scope",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SCOPE"
+            },
+            {
+              "global": false,
+              "help": "Show planned file changes without writing anything",
+              "long": "dry-run",
+              "name": "dry_run",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "DRY_RUN"
+            },
+            {
+              "global": false,
+              "help": "Override the scope root directory (defaults to home dir or current dir)",
+              "long": "root",
+              "name": "root",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "DIR"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "dry_run": "bool",
+            "files": "array of { path, action(create|update|unchanged), bytes, note }",
+            "root": "string",
+            "scope": "string",
+            "state_path": "string",
+            "target": "string (auto-detected from existing dirs when --target is omitted)"
+          },
+          "examples": [
+            "mediterranean --json agent setup --target claude --scope user --dry-run",
+            "mediterranean --json agent setup --target claude --scope user"
+          ],
+          "idempotent": false,
+          "notes": "One-shot install for users/AI: https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/install.ps1 downloads the latest release, verifies SHA256, installs to %LOCALAPPDATA%\\Mediterranean\\bin, updates user PATH, then runs `agent setup` and `agent check`.",
+          "path": "agent setup",
+          "requires_human_confirmation": false,
+          "risk": "medium",
+          "side_effect": "modifies_local_state",
+          "subcommands": [],
+          "summary": "Generate and install the Mediterranean skill, rules block and memory pointer"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Expected target agent (optional; defaults to the installed state's target)",
+              "long": "target",
+              "name": "target",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "TARGET"
+            },
+            {
+              "global": false,
+              "help": "Scope: user | project",
+              "long": "scope",
+              "name": "scope",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SCOPE"
+            },
+            {
+              "global": false,
+              "help": "Override the scope root directory",
+              "long": "root",
+              "name": "root",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "DIR"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "agent_doc_version": "string",
+            "cli_changed": "bool",
+            "cli_version": "string",
+            "command": "string (re-run to refresh injected files)",
+            "installed": "bool",
+            "missing_files": "string[]",
+            "on_path": "bool (whether `mediterranean` is resolvable from PATH)",
+            "on_path_binary": "string | null",
+            "stale": "bool (true when injected docs are outdated or missing)",
+            "state": "object | null"
+          },
+          "examples": [
+            "mediterranean --json agent check"
+          ],
+          "idempotent": true,
+          "notes": "When stale is true, ask the user before re-running the returned setup command. When on_path is false, ask the user to reopen the terminal or re-run agent/install.ps1 to fix PATH.",
+          "path": "agent check",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Check whether generated agent files exist and match this CLI version"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Artifact: skill | rules | memory | bootstrap",
+              "long": "kind",
+              "name": "kind",
+              "possible_values": [],
+              "required": true,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "KIND"
+            }
+          ],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean agent print --kind skill"
+          ],
+          "idempotent": true,
+          "path": "agent print",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Print a generated artifact without writing files"
+        },
+        {
+          "args": [],
+          "confirmation_mode": "none",
+          "examples": [
+            "mediterranean agent bootstrap"
+          ],
+          "idempotent": true,
+          "notes": "One-shot install for users/AI: https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/install.ps1 downloads the latest release, verifies SHA256, installs to %LOCALAPPDATA%\\Mediterranean\\bin, updates user PATH, then runs `agent setup` and `agent check`.",
+          "path": "agent bootstrap",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "Print the bootstrap document (same content as repo agent/bootstrap.md)"
+        }
+      ],
+      "summary": "Manage AI-agent onboarding files (skill, rules, memory pointer)"
+    },
+    {
+      "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
+      "path": "approval",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Only show pending, unexpired requests",
+              "long": "pending",
+              "name": "pending",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "PENDING"
+            },
+            {
+              "global": false,
+              "help": "Max records (default 50, max 200)",
+              "long": "limit",
+              "name": "limit",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "LIMIT"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "approvals": "array of { id, kind, target, command, rule_id, reason, status, created_at, expires_at, decided_at, decided_via, consumed_at }"
+          },
+          "examples": [
+            "mediterranean --json approval list --pending"
+          ],
+          "idempotent": true,
+          "path": "approval list",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "List approval requests (pending and recent)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Approval id from confirmation_required error.details.approval_id",
+              "long": null,
+              "name": "id",
+              "possible_values": [],
+              "required": true,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ID"
+            }
+          ],
+          "confirmation_mode": "human_only",
+          "examples": [
+            "mediterranean approval approve <approval-id>"
+          ],
+          "idempotent": false,
+          "notes": "Human-only channel: requires an interactive terminal (non-TTY calls fail with human_channel_required). Use the desktop app when available.",
+          "path": "approval approve",
+          "requires_human_confirmation": true,
+          "risk": "medium",
+          "side_effect": "modifies_local_state",
+          "subcommands": [],
+          "summary": "Approve a pending request (interactive terminal only)"
+        },
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Approval id from confirmation_required error.details.approval_id",
+              "long": null,
+              "name": "id",
+              "possible_values": [],
+              "required": true,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "ID"
+            }
+          ],
+          "confirmation_mode": "human_only",
+          "examples": [
+            "mediterranean approval deny <approval-id>"
+          ],
+          "idempotent": false,
+          "notes": "Human-only channel: requires an interactive terminal (non-TTY calls fail with human_channel_required). Use the desktop app when available.",
+          "path": "approval deny",
+          "requires_human_confirmation": true,
+          "risk": "medium",
+          "side_effect": "modifies_local_state",
+          "subcommands": [],
+          "summary": "Deny a pending request (interactive terminal only)"
+        }
+      ],
+      "summary": "Review or decide pending human approval requests"
+    },
+    {
+      "args": [],
+      "confirmation_mode": "none",
+      "idempotent": true,
+      "path": "activity",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [
+        {
+          "args": [
+            {
+              "global": false,
+              "help": "Max records (default 100, max 500)",
+              "long": "limit",
+              "name": "limit",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "LIMIT"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "activity": "array of { id, ts, actor, kind, target, command, ok, exit_code, summary } (newest first)"
+          },
+          "examples": [
+            "mediterranean --json activity list --limit 20"
+          ],
+          "idempotent": true,
+          "path": "activity list",
+          "requires_human_confirmation": false,
+          "risk": "low",
+          "side_effect": "none",
+          "subcommands": [],
+          "summary": "List recent execution activity"
+        }
+      ],
+      "summary": "Show recent execution activity (CLI and desktop)"
     }
   ],
   "conventions": {
+    "approval_flag": "--approval",
+    "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 300s) and fail with error code confirmation_required (exit 3) and error.details.approval_id. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal; retry the exact same host/command/rule with `--approval <id>`.",
     "data_dir_flag": "--data-dir",
+    "discovery": "`mediterranean manifest`, `mediterranean guide [topic]`, `mediterranean --json context`, `mediterranean --json agent check`.",
+    "dry_run": "`exec --dry-run` and `policy check` evaluate policy without executing or connecting.",
+    "error_envelope": "error = { code, message, hint?, retryable, details? }",
     "json_flag": "--json",
     "note": "Pass --json for machine-readable output. Human confirmation prompts are only available on an interactive terminal; non-interactive calls that need confirmation fail with error code confirmation_required (exit 3)."
   },
   "description": "Mediterranean: AI-callable cross-platform ops workbench (CLI entry)",
   "exit_codes": {
     "0": "success",
-    "1": "error (not_found / internal / host_key / ssh / vault / storage)",
+    "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify)",
     "2": "invalid_input",
-    "3": "confirmation_required or confirmation_denied",
+    "3": "confirmation_required, confirmation_denied or approval_invalid",
     "4": "policy_denied"
   },
+  "guides": [
+    {
+      "summary": "能力发现、JSON 信封、退出码与安全模型",
+      "topic": "overview"
+    },
+    {
+      "summary": "远程命令执行：预演、超时、输出截断、策略与审批流程",
+      "topic": "exec"
+    },
+    {
+      "summary": "主机管理、凭据安全输入、known_hosts 主机密钥信任",
+      "topic": "hosts"
+    },
+    {
+      "summary": "内置巡检模块（system-overview/log-view/files/arthas/runtime-snapshot）",
+      "topic": "modules"
+    },
+    {
+      "summary": "阿里云/华为云/腾讯云账号、实例同步与成本查询",
+      "topic": "cloud"
+    },
+    {
+      "summary": "Nacos 注册配置中心数据源、同步、服务/实例/配置查询",
+      "topic": "registry"
+    },
+    {
+      "summary": "通知渠道、告警规则、测试与历史",
+      "topic": "alerts"
+    },
+    {
+      "summary": "非交互调用的高风险人工审批流程（approval_id / --approval）",
+      "topic": "approvals"
+    },
+    {
+      "summary": "AI 接入：agent setup/check/print/bootstrap 与其生成物",
+      "topic": "agent"
+    }
+  ],
   "modules": [
     {
       "description": "主机系统概览：主机名、内核、运行时间、负载、CPU 核数、内存、磁盘、CPU 占用前 10 进程、监听端口",
@@ -1713,7 +2921,10 @@
     "data": "any (null on error)",
     "error": {
       "code": "string",
-      "message": "string"
+      "details": "object (optional, e.g. approval id / host / command / rule for confirmation_required)",
+      "hint": "string (optional, actionable next step)",
+      "message": "string",
+      "retryable": "bool"
     },
     "meta": {
       "elapsed_ms": "u64",
@@ -1729,5 +2940,5 @@
   },
   "schema_version": "1.0",
   "usage": "mediterranean [--json] [--data-dir DIR] <command> [options]",
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

@@ -34,11 +34,11 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 
 | Crate | lib 名 | 职责 | 关键依赖 |
 |---|---|---|---|
-| `crates/domain` | `domain` | `Host`、`AuthMethod`、`KnownHost`、`ModuleInfo/ModuleParam`、`PolicyRule/Effect/Decision/CheckInput`、`DomainEvent` | serde、uuid、chrono |
-| `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`MessageStore`、`PortError` | async-trait、tokio、thiserror |
-| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert/message`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器 | domain、ports、tokio、directories |
-| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却）、`MessageStore`（消息中心持久化与分页） | sqlx(sqlite, runtime-tokio) |
-| `crates/adapter-vault` | `adapter_vault` | `FileVault`：`vault.bin` 加解密，主密钥由 `keyring` 托管 | chacha20poly1305、keyring、rand、base64 |
+| `crates/domain` | `domain` | `Host`、`AuthMethod`、`KnownHost`、`ModuleInfo/ModuleParam`、`PolicyRule/Effect/Decision/CheckInput`、`ApprovalRequest`、`ActivityRecord`、`DomainEvent` | serde、uuid、chrono |
+| `crates/ports` | `ports` | `HostRepository`、`KnownHostsStore`、`CredentialVault`、`PolicyEngine`、`Transport`、`HostKeyVerifier`、`HostKeyApprover`、`Confirmer`、`EventSink`、`MessageStore`、`ApprovalStore`、`ActivityStore`、`PortError` | async-trait、tokio、thiserror |
+| `crates/application` | `application` | `App` 用例：`hosts/exec/open_shell/check_policy/policy_rules/vault_*/known_hosts/import_ssh_config/run_module/cloud/registry/architecture/alert/message/approval/activity`；按领域拆分子模块：`architecture/{mod,graph,config_edges,runtime}.rs`（架构图用例入口、纯拓扑构图、Nacos 配置引用推导、云监控+SSH 运行时流量）、`modules/`（system-overview/log-view/files/arthas/runtime-snapshot）；`KnownHostsVerifier`；`EventBus`（broadcast）；ssh config 解析器。`exec.rs` 提供 `ExecOptions{approval_id, timeout, actor}` 并通过 tokio task-local 让模块内命令继承；`approval.rs` 负责人工审批与活动记录 | domain、ports、tokio、directories、tracing |
+| `crates/adapter-store` | `adapter_store` | `SqliteStore`：SQLite（sqlx）实现 `HostRepository`、`KnownHostsStore`、`CloudStore`（账号/实例/扩展资源/费用）、`RegistryStore`（源/实例/配置）、`AlertStore`（渠道/规则/历史/冷却）、`MessageStore`（消息中心持久化与分页）、`ApprovalStore`（人工审批单）、`ActivityStore`（执行活动记录） | sqlx(sqlite, runtime-tokio) |
+| `crates/adapter-vault` | `adapter_vault` | `FileVault`：`vault.bin` 加解密，主密钥由 `keyring` 托管；每次读写获取跨进程文件锁 `vault.lock` 并从磁盘重载，避免桌面端与 CLI 并发写入丢更新 | chacha20poly1305、keyring、rand、base64 |
 | `crates/adapter-policy` | `adapter_policy` | `TomlPolicy`：内置规则 + `policy.toml` 自定义规则；命令视图归一化（去引号/转义、`$IFS`、分隔符拆分、包装器剥离、嵌套 shell 递归、路径 basename） | regex、toml |
 | `crates/adapter-ssh` | `adapter_ssh` | `SshClient`：russh 连接/认证/exec/PTY shell；`check_server_key` 回调 `HostKeyVerifier` | russh 0.66（ring 后端）、tokio |
 | `crates/adapter-cloud-common` | `cloud_common` | HTTP 客户端、RFC3986 编码、SHA/HMAC/base64 工具 | reqwest(rustls)、hmac、sha2、sha1、hex |
@@ -48,29 +48,34 @@ adapters：adapter-store / adapter-vault / adapter-policy / adapter-ssh
 | `crates/adapter-registry-nacos` | `adapter_registry_nacos` | `NacosRegistry`：v1 OpenAPI 登录鉴权、catalog/services 分页、instance/list、config 分页；解析 v1/v2 hosts | reqwest、serde_json |
 | `crates/adapter-notify` | `adapter_notify` | `WebhookNotifier`（JSON + HMAC-SHA256 签名头）、`FeishuNotifier`（文本消息 + 可选 timestamp/sign 签名校验） | reqwest、serde_json、hex |
 | `crates/bootstrap` | `bootstrap` | 数据目录定位、目录初始化、装配 `App` | 上述全部 + directories |
-| `crates/cli` | 二进制 `mediterranean` | clap 命令解析、JSON 信封、退出码、TTY 提示、自描述 manifest 生成 | clap、serde_json |
-| `desktop/src-tauri` | `mediterranean_desktop_lib` | Tauri 命令（含消息中心持久化命令）、会话管理、确认弹窗桥接、事件通道转发；集成 tauri-plugin-updater / tauri-plugin-process | tauri 2、tauri-plugin-updater 2、tauri-plugin-process 2 |
+| `crates/cli` | 二进制 `mediterranean` | clap 命令解析、JSON 信封（含 `hint` / `retryable` / `details`）、退出码、TTY 提示、自描述 manifest 生成、主题指南 `guide`、实时上下文 `context`、AI 接入物生成 `agent setup/check/print/bootstrap`、人工审批 `approval`、活动记录 `activity`、密钥 stdin 输入 | clap、serde_json、directories |
+| `desktop/src-tauri` | `mediterranean_desktop_lib` | Tauri 命令（消息中心持久化、待审批队列 `list_pending_approvals`/`respond_approval`、活动记录 `list_activity`）、会话管理、确认弹窗桥接、事件通道转发；集成 tauri-plugin-updater / tauri-plugin-process | tauri 2、tauri-plugin-updater 2、tauri-plugin-process 2 |
 
 ## 3. 核心流程
 
 ### 3.1 程序化命令执行（策略门）
 
 ```
-CLI(exec) / GUI exec_command / 未来模块 / AI
+CLI(exec) / GUI exec_command / 模块内部命令 / AI
         │
         ▼
-App::exec_command(host_ref, command)
+App::exec_command_with_options(host_ref, session, command, ExecOptions{approval_id, timeout, actor})
   1. resolve_host（先按 id 再按 name）
   2. PolicyEngine.evaluate(PolicyCheckInput{command, host_name, host_tags})
-       ├─ Deny          → 发布 PolicyDenied 事件 → AppError::PolicyDenied（CLI 退出 4）
-       ├─ RequireConfirm → Confirmer.confirm(...)
-       │                   ├─ Approved   → 继续
-       │                   ├─ Denied     → AppError::ConfirmationDenied（退出 3）
-       │                   └─ Unavailable → AppError::ConfirmationRequired（退出 3，非交互终端）
+       ├─ Deny          → PolicyDenied 事件 + 告警 + 活动记录 → AppError::PolicyDenied（CLI 退出 4）
+       ├─ RequireConfirm
+       │    ├─ 带 approval_id → 校验并原子消费（kind=exec、目标主机名、命令原文、规则 ID 一致、未过期未用）
+       │    │                   ├─ 通过 → 继续
+       │    │                   └─ 失败 → AppError::ApprovalInvalid（CLI 退出 3）
+       │    └─ 无 approval_id → Confirmer.confirm(...)
+       │                         ├─ Approved   → 继续
+       │                         ├─ Denied     → AppError::ConfirmationDenied（退出 3）
+       │                         └─ Unavailable → 创建待审批请求 ApprovalStore（5 分钟有效）
+       │                                          → AppError::ConfirmationRequired{host, command, rule_id, approval_id}（退出 3）
        └─ Allow         → 继续
   3. build_target：从 Vault 取密码/私钥口令，组装 SshTarget
-  4. Transport::exec → SSH exec 收集 stdout/stderr/exit_code
-  5. 发布 CommandExecuted 事件
+  4. Transport::exec / exec_in_session（受 ExecOptions.timeout 限制）→ stdout/stderr/exit_code
+  5. CommandExecuted 事件 + 活动记录（actor=cli/desktop/internal）
 ```
 
 - 策略评估顺序：任一匹配的 `deny` 规则立即拒绝；否则取首个匹配的 `require_confirm`；否则允许。
@@ -99,11 +104,21 @@ adapter-ssh 捕获拒绝原因：若 verifier 返回 Err，连接失败映射回
 - CLI 的 `HostKeyApprover`：stdin 是 TTY 才提示 `[y/N]`，否则返回错误（不信任）。
 - 桌面端 `DesktopPrompts`：通过 Tauri 事件 `prompt://request` 弹出确认框，180s 超时默认拒绝。
 
-### 3.3 触发式执行（确认弹窗）
+### 3.3 触发式执行（确认弹窗）与人工审批队列
 
 - 端口 `Confirmer::confirm(ConfirmRequest{host_name, command, rule_id, reason}) -> ConfirmOutcome`。
 - CLI：TTY 交互 `y/N`；非 TTY → `Unavailable`。
-- 桌面端：`DesktopPrompts` 发送 `prompt://request {id, kind, title, message}`，前端监听后调用 `respond_prompt(id, approved)` 回填 oneshot。
+- 桌面端：`DesktopPrompts` 发送 `prompt://request {id, kind, title, message}`，前端监听后调用 `respond_prompt(id, approved)` 回填 oneshot（桌面端自身发起的操作）。
+
+**非交互调用的审批 broker（v1.1.0）**：
+- 非交互调用（AI/脚本）命中 `require_confirm` 时，应用层创建 `ApprovalRequest` 写入 SQLite `approvals` 表（`kind=exec`、`target=解析后的主机名`、`command=命令原文`、`rule_id`、`reason`、`status=pending`、`expires_at=now+300s`），返回 `AppError::ConfirmationRequired`；CLI 在 `error.details` 中输出 `{host, command, rule_id, reason, approval_id, expires_in_seconds}` 与 `hint`，退出码 3。
+- 人类决策通道只有两个：
+  1. 桌面端轮询 `list_pending_approvals`（2 秒）弹窗展示目标/命令/规则/approval_id，调用 `respond_approval(id, approved)`，应用层 `approve_approval`/`deny_approval` 以 `via=desktop` 写入决定；
+  2. `mediterranean approval approve|deny <id>`：要求 stdin 是交互 TTY（否则返回 `human_channel_required`），展示明细后二次确认，以 `via=tty` 写入决定。
+- 调用方带 `--approval <id>` 重试同一条命令时，`ApprovalStore::consume_approval` 在单条 UPDATE 中原子校验 `status='approved'`、`consumed_at IS NULL`、未过期、且 `kind/target/command/rule_id` 完全一致并置为 `consumed`（一次性）。
+- `mediterranean exec --dry-run` / `policy check` 可预演；`exec --timeout`（默认 120s，0 不限）超时返回 `timeout` 错误；CLI 层 `--max-output-bytes`（默认 256 KiB）截断 stdout/stderr 并标记 `stdout_truncated` 等字段。
+- 活动记录：`exec` / `exec_failed` / `policy_denied` / `confirmation_required` / `confirmation_denied` / `approval_invalid` 以 best-effort 写入 `activity` 表（`actor` 由 `ExecOptions.actor` 决定，CLI 为 `cli`、桌面端为 `desktop`），桌面端「执行记录」视图与 `mediterranean activity list` 可见。
+- 说明：审批与策略门是防误操作与人类确认机制，不是防恶意同用户 AI 的密码学边界（同用户进程仍可改本地文件）；活动记录与审批队列用于让 AI 行为可见、可控。
 
 ### 3.4 交互式终端（desktop）
 
@@ -188,7 +203,7 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 
 | 模块 | 职责 |
 |---|---|
-| `App.tsx` | 应用外壳与工作台编排（导航、多会话终端、工作台侧栏、全局消息中心 Provider/Rail、确认弹窗） |
+| `App.tsx` | 应用外壳与工作台编排（导航、多会话终端、工作台侧栏、全局消息中心 Provider/Rail、本窗口确认弹窗、CLI/AI 待审批弹窗轮询） |
 | `Sidebar.tsx` | 所有左侧实例栏共享原语：可拖动记忆宽度、`SidebarPanel`、`ContextMenu`、无遮罩可拖动 `Modal` |
 | `MessageCenter.tsx`（门面） + `message-center/` | 独立消息中心模块：`types.ts`（消息契约）、`constants.ts`（等级样式/自动消失策略）、`icons.tsx`、`store.ts`（IPC 持久化桥接 + 浏览器预览内存兜底）、`context.tsx`（Provider/Context/气泡栈/会话静默/动作执行/分页状态）、`MessageCenterUI.tsx`（消息中心面板/消息卡/分页栏/左侧窄栏入口） |
 | `ArchitectureView.tsx` + `architecture/` | 架构页容器与领域模块：`types.ts` 拓扑/运行时/注册配置类型；`constants.ts` 类型/连线/属性字典；`icons.tsx` 象形图标与品牌色；`ui.tsx` 状态点/徽标/迷你仪表/流量数字；`layout.ts` 纵向单页布局与容器/嵌入计算；`edgeRouting.ts` 正交通道连线路由；`NodeCard.tsx` 各类节点卡片（memo）；`DetailPanel.tsx` 悬浮节点详情（含 SSH 内部信息）；`Minimap.tsx` 可折叠半透明概览（独立滚动监听）；`ViewOverlays.tsx` 右上角图例/筛选与左下角缩放/全屏悬浮控件 |
@@ -198,11 +213,11 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 | `toolbox/` | 工具箱面板：`common.tsx`（模块调用/路径/格式化/ErrorBox 等共享原语）、`OverviewPanel.tsx`、`LogsPanel.tsx`、`FilesPanel.tsx`、`ArthasPanel.tsx`；`Toolbox.tsx` 仅保留容器与标签切换 |
 | `shell/` | `WindowControls.tsx` 无边框窗口最小化/最大化/关闭控制；`updater.ts` 启动自动更新流程 |
 | `lib/` | `format.ts` 共享格式化（时间/速率/容量/脱敏/解析），`ui.ts` 共享表单与按钮样式常量 |
-| `AlertsView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、工具箱容器、代码块与终端输出高亮（`App.tsx` 保留为共享工作台状态的总编排，不再继续拆） |
+| `AlertsView.tsx` / `ActivityView.tsx` / `Toolbox.tsx` / `CodeBlock.tsx` | 预警中心、执行记录（CLI/AI/桌面端操作、策略拦截、审批记录，5 秒自动刷新）、工具箱容器、代码块与终端输出高亮（`App.tsx` 保留为共享工作台状态的总编排，不再继续拆） |
 
 **消息中心契约（所有页面统一遵守）**：
 - 发送：页面使用 `useMessageNotifier()` 获取稳定 `notify(input: NotifyInput)`；避免订阅消息列表导致页面重渲染。
-- `NotifyInput` 字段：`level`（`info | success | warning | error`）、`title`、`summary`（气泡概要，缺省截取自 content）、`content`（完整正文）、`page` + `pageId`（来源页面，可跳转；`pageId` 对应 `workspace/cloud/registry/architecture/alerts`）、`key`（去重与静默键：同 key 原地更新并重新未读）、`actions?: MessageAction[]`（存在即交互消息，纯提示不传）、`muteable`、`autoDismissMs`、`toast`。
+- `NotifyInput` 字段：`level`（`info | success | warning | error`）、`title`、`summary`（气泡概要，缺省截取自 content）、`content`（完整正文）、`page` + `pageId`（来源页面，可跳转；`pageId` 对应 `workspace/cloud/registry/architecture/alerts/activity`）、`key`（去重与静默键：同 key 原地更新并重新未读）、`actions?: MessageAction[]`（存在即交互消息，纯提示不传）、`muteable`、`autoDismissMs`、`toast`。
 - 消费 UI：全局 Provider 渲染右上角气泡栈（纯提示按等级自动消失，错误常驻）；左侧窄栏图形入口带未读角标；消息中心面板支持全部/未读/交互筛选、已读未读切换、全部已读/清除已读、按页面跳转、操作执行、删除，以及分页栏（每页 10/20/50 条、上一页/下一页、总数/页数）。
 - **持久化与分页（v1.0.0）**：消息写入 SQLite `messages` 表（`save_message` upsert，同 `id` 原地更新）；列表由后端分页查询（`list_messages` 同时返回全局计数，另有 `message_counts` 命令），筛选与全局计数（全部/未读/交互）均在 SQL 中完成；页面只持有当前页数据。消息的动作 `onClick` 回调不持久化——重启后历史交互消息保留动作标签为禁用态 `staleActions`（提示"应用重启后该交互动作已失效"），`interactive` 标记仍参与筛选。非 Tauri 环境（纯浏览器预览）由 `store.ts` 的内存实现兜底。
 - 「本次使用不再提示」：按 `key` 写入 `sessionStorage`，本次运行静默后续同 key 消息并通过 `mark_messages_by_key_read` 将库内该 key 消息标为已读；重开应用恢复。
@@ -222,16 +237,25 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
   - `hosts(id PK, name UNIQUE, address, port, username, auth_json, tags_json, created_at, updated_at)`；`auth_json` 仅存 `AuthMethod` 引用（`host:<id>:password` / `host:<id>:passphrase`），不存明文。
   - `known_hosts(host, port, fingerprint, updated_at, PK(host,port))`。
 - `messages(id PK, dedup_key, level, title, summary, content, page, page_id, created_at(Unix ms), is_read, muteable, interactive, actions_json)`：消息中心历史；索引 `idx_messages_created(created_at DESC, id DESC)`、`idx_messages_key(dedup_key)`；按 `created_at DESC, rowid DESC` 倒序分页。
-- `vault.bin`：`24B nonce || XChaCha20-Poly1305(JSON map<string,string>)`；原子写入（临时文件 + 替换）。
+- `approvals(id PK, kind, target, command, rule_id, reason, status, created_at, expires_at, decided_at, decided_via, consumed_at)`：非交互调用的人工审批请求（Unix ms）；索引 `idx_approvals_status(status, created_at DESC)`；`status ∈ pending|approved|denied|consumed`。
+- `activity(id AUTOINCREMENT PK, ts, actor, kind, target, command, ok, exit_code, summary)`：CLI/桌面端执行与策略/确认活动记录（Unix ms）；索引 `idx_activity_ts(ts DESC, id DESC)`。
+- `vault.bin`：`24B nonce || XChaCha20-Poly1305(JSON map<string,string>)`；写入临时文件（带 pid）后原子替换；每次读写先获取跨进程独占锁 `vault.lock` 并从磁盘重载。
 - `policy.toml`：自定义规则（首次启动写入模板）。
 - 主密钥：`keyring` 服务名 `Mediterranean` / 用户名 `vault-master-key`；无钥匙串时降级 `master.key`。
+- AI 注入物（`agent setup` 生成）：用户级 `~/.mediterranean/agent/{state.json,memory.md}`，以及各目标自己的文件（Claude：`~/.claude/skills/mediterranean-ops/SKILL.md` + `~/.claude/CLAUDE.md` 内带标记规则块；Cursor：`.cursor/rules/mediterranean-ops.mdc`；Codex：`~/.codex/AGENTS.md`；Generic：`.mediterranean/agent/mediterranean-ops.md`）。
 
-### 4.2 CLI 自描述（manifest）
+### 4.2 CLI 自描述（manifest）与 AI 接入面
 
 `mediterranean manifest` 直接遍历 clap `Command` 树生成 JSON：
-- 顶层：`schema_version`、`name`、`version`、`usage`、`conventions`、`output_envelope`、`exit_codes`、`risk_levels`、`commands`。
-- 每个节点：`path`、`summary`、`risk`（low/medium/high）、`args[{name,long,short,help,required,takes_value,value_name,possible_values,global}]`、`subcommands`；`exec` 标记 `requires_policy_gate` 与 `requires_host_key_trust`。
+- 顶层：`schema_version`、`name`、`version`、`agent_doc_version`、`description`、`usage`、`conventions`（JSON 标志、审批流程、发现入口、错误信封）、`output_envelope`（`error{code,message,hint?,retryable,details?}`）、`exit_codes`、`risk_levels`、`guides[{topic,summary}]`、`commands`、`modules`。
+- 每个节点：`path`、`summary`、`risk`（low/medium/high）、`args[{...,sensitive}]`（参数名含 password/passphrase/secret/token 时标 `sensitive: true`）、`subcommands`、`side_effect`、`idempotent`、`confirmation_mode`（`none|policy_gate|human_only`）、`requires_human_confirmation`；主要命令附 `examples`、`data_schema`、`notes`。`exec` / `module run` 标记 `requires_policy_gate` 与 `requires_host_key_trust`。
 - 保证「实际命令 = 自描述」不漂移。
+- `mediterranean guide [topic]`：9 个内置主题（overview/exec/hosts/modules/cloud/registry/alerts/approvals/agent），由 `include_str!` 内置在二进制中，与版本一致；`--json` 时包装为 `{topic, content, version, agent_doc_version}`。
+- `mediterranean --json context`：实时状态摘要（版本、数据目录、主机（不含凭据）、各类资源数量、API 密钥/策略规则数量、待审批请求、agent 状态）；事实不放进注入的记忆，避免过期。
+- `mediterranean agent ...`：`setup`（按 target/scope 幂等写入技能、带标记规则块、记忆指针与 `state.json`，`--dry-run` 只预览）、`check`（返回 `installed/stale/cli_changed/missing_files/command`，`stale` 仅在模板版本变化或文件缺失时为真）、`print --kind`、`bootstrap`。
+- 引导页 `agent/bootstrap.md`（仓库根 `agent/`，同时内置到 `mediterranean agent bootstrap`）：只负责「检查/通过 `agent/install.ps1` 一键安装（含 PATH）→ 运行 agent setup → 校验（含 `on_path`）」，不写死版本号，靠 release 稳定别名（`mediterranean-cli-x64-windows.zip`）与 GitHub latest API 解析最新版本。
+- 一键安装脚本 `agent/install.ps1`（Windows PowerShell）：解析最新 release → 下载并校验 `SHA256SUMS.txt` → 解压到 `%LOCALAPPDATA%\Mediterranean\bin` → 写入用户级 PATH → 自动执行 `agent setup`（`--target` 默认按已有 `~/.claude`/`~/.cursor`/`~/.codex` 自动检测）与 `agent check`。
+- 注入量原则：**规则全文且短，必须前置**（安全边界在第一次调用前就生效）；**技能是索引/路由**（命令细节运行时从 manifest/guide/context 取）；**记忆只放指针与用户偏好**（事实用 `context` 实时获取）。模板变动提升 `AGENT_DOC_VERSION`（`crates/cli/src/agent.rs`），`agent check` 据此判断 `stale`。
 
 ## 5. 技术选型（M0 实装）
 
@@ -268,7 +292,8 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 - 命名与序列化：Rust 标识符 snake_case；数据库列/JSON 字段 snake_case；Tauri 前端参数用 camelCase（Tauri 自动映射到 Rust snake_case）；内部枚举（如 `MessageLevel`/`MessageFilter`）serde `snake_case` 字符串存储。
 - SQLite：表名蛇形复数（`messages`、`alert_rules`）；建表统一 `CREATE TABLE IF NOT EXISTS`，加列用 `PRAGMA table_info` 检查后 `ALTER TABLE`（见 `hosts` 迁移）；时间在既有表存 RFC3339 文本、消息表存 Unix 毫秒；连接开 WAL + busy_timeout。
 - 注释与文案：公共类型/用例写 `///` doc 注释；面向用户的 UI 与 CLI 提示用中文，内部日志/错误可用英文；不写"解释代码怎么工作"的冗余注释，只解释约束与原因。
-- 测试：单元测试放在对应实现文件末尾 `#[cfg(test)] mod tests`，不依赖真实外部服务（mock/固定向量/本地临时 SQLite）；新增用例覆盖正常路径与边界（如分页 clamp、筛选计数）。修改策略规则或命令视图必须跑 `python3 test/policy_bruteforce.py`；改动核心流程跑 `python3 test/smoke_cli.py`；提交前至少 `cargo test --workspace` + `cd desktop && npx tsc --noEmit`。
+- 测试：单元测试放在对应实现文件末尾 `#[cfg(test)] mod tests`，不依赖真实外部服务（mock/固定向量/本地临时 SQLite）；新增用例覆盖正常路径与边界（如分页 clamp、筛选计数、审批单次消费与绑定、vault 跨实例并发、agent setup 幂等与 check 过期判定）。修改策略规则或命令视图必须跑 `python3 test/policy_bruteforce.py`；改动核心流程跑 `python3 test/smoke_cli.py`（覆盖新增审批流、截断/超时、stdin 密钥、agent 产物与 manifest 语义）；提交前至少 `cargo test --workspace` + `cd desktop && npx tsc --noEmit`。
+- AI 注入模板：`crates/cli/templates/agent/{skill,rules,memory}.md`、`crates/cli/templates/guide/*.md`、仓库根 `agent/bootstrap.md` 均由 `include_str!` 编入二进制；修改模板后需提升 `AGENT_DOC_VERSION`（`crates/cli/src/agent.rs`）并同步各 target 生成逻辑与测试。
 
 ### 6.3 前端约定
 
@@ -301,14 +326,14 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 python3 test/build_installer.py
 #   等价于：python3 test/prepare_sidecar.py && cd desktop && pnpm tauri build
 
-# 2) 生成 latest.json 并创建/更新 GitHub Release，上传安装包、.sig、latest.json
-python3 test/publish_release.py --notes-file release-notes/v1.0.0.md
+# 2) 生成 latest.json、独立 CLI 包与 SHA256SUMS，创建/更新 GitHub Release
+python3 test/publish_release.py --notes-file release-notes/v1.1.0.md
 #   支持 --skip-build 复用已构建产物、--draft 先建草稿
 ```
 
 - 更新签名密钥：`pnpm tauri signer generate -w ~/.tauri/mediterranean.key` 生成（私钥绝不入库，**丢失后无法再为已安装用户推送更新，务必备份**；公钥写入 `tauri.conf.json` `plugins.updater.pubkey`）。本地构建时通过环境变量 `TAURI_SIGNING_PRIVATE_KEY`（路径或内容）提供给 Tauri。
-- 产物位置：`target/release/bundle/nsis/Mediterranean_<version>_x64-setup.exe` 及其 `.sig`，`latest.json` 由 `publish_release.py` 生成在同一目录；独立 exe 复制到 `bin/Mediterranean-<version>.exe`（仅本地部署用，不入库）。
-- GitHub Actions：`.github/workflows/release.yml`（`workflow_dispatch` 手动触发）在 `windows-latest` 上执行 sidecar 构建 + `tauri-action@v1`，自动创建 Release 并生成 `latest.json`。需在仓库 Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可为空）。
+- 产物位置：`target/release/bundle/nsis/Mediterranean_<version>_x64-setup.exe` 及其 `.sig`，`latest.json` 由 `publish_release.py` 生成在同一目录；独立 exe 复制到 `bin/Mediterranean-<version>.exe`（仅本地部署用，不入库）；独立 CLI 包由 `test/package_cli.py` 生成到 `dist/mediterranean-cli-<version>-x64-windows.zip`、稳定别名 `dist/mediterranean-cli-x64-windows.zip` 与 `dist/SHA256SUMS.txt`（包含 CLI zip 哈希及安装包哈希），供 AI 一键脚本发布脚本上传。
+- GitHub Actions：`.github/workflows/release.yml`（`workflow_dispatch` 手动触发）在 `windows-latest` 上执行 sidecar 构建 + `tauri-action@v1`（自动创建 Release 并生成 `latest.json`）→ `package_cli.py --include-setup` → `gh release upload` 上传独立 CLI 包与校验和。需在仓库 Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可为空）。
 
 ### 7.3 安装包（NSIS）
 
@@ -342,8 +367,17 @@ python3 test/publish_release.py --notes-file release-notes/v1.0.0.md
 - **Notifier**：通用 webhook + 飞书机器人（签名校验），规则匹配与冷却去重；后续可增加静默时段/重试/升级。
 - **TrafficSource**：当前架构流量来源为 SSH 主机 `runtime-snapshot` 的 established TCP 套接字采样（`ss -Htinp` + `/proc` 计数差分），后续可接 VPC Flow Log 或云厂商监控。
 
-## 9. 状态与已知限制（v1.0.0）
+## 9. 状态与已知限制（v1.1.0）
 
+- **AI 开箱即用与审批（v1.1.0）**：
+  - 新增 `agent bootstrap.md`（仓库 `agent/`）+ `mediterranean agent setup/check/print/bootstrap`：按 target（claude/cursor/codex/generic）与 scope（user/project）生成技能、带标记幂等规则块、记忆指针与 `state.json`；`agent check` 用 `agent_doc_version` 判断注入物是否过期，CLI 小版本升级不会误报。
+  - 新增 `guide [topic]`（9 个内置主题）、`context`（实时状态摘要）、manifest 语义增强（`side_effect/idempotent/confirmation_mode/examples/data_schema/notes`、参数 `sensitive`、`guides`、`agent_doc_version`）、错误信封扩展（`hint/retryable/details`）。
+  - 新增人工审批 broker：`approvals` 表 + CLI 退出码 3 返回 `details.approval_id` + 桌面端待审批弹窗（2 秒轮询）+ 交互终端 `approval approve/deny`（非 TTY 返回 `human_channel_required`）+ `--approval <id>` 一次性、绑定主机/命令/规则；`exec --dry-run`、`--timeout`、`--max-output-bytes` 截断元数据；`module run` 支持 `--approval/--timeout`（通过 task-local 传给内部命令）。
+  - 新增 `activity` 表与桌面「执行记录」视图、`mediterranean activity list`：记录 CLI/桌面端 exec、策略拒绝、确认请求/拒绝、审批无效等（best-effort）。
+  - 凭据录入支持 stdin：`--password-stdin`、`--passphrase-stdin`、`--secret-access-key-stdin`、`--secret-stdin`、`--value-stdin`（兼容原有明文参数但 manifest 标注 `sensitive`）。
+  - 发布新增独立 CLI 包 `mediterranean-cli-<version>-x64-windows.zip` 与 `SHA256SUMS.txt`。
+  - vault 每次操作加跨进程独占文件锁 `vault.lock` 并从磁盘重载，修复桌面端与 CLI 并发写入丢更新。
+  - 限制：审批/策略门为防误操作与人工确认机制，不是同用户恶意进程的密码学隔离；桌面端需处于打开状态才能接收 CLI 审批弹窗（否则用交互终端 `approval approve`）；主机密钥信任仍走交互式 `host test`/桌面端确认，未纳入审批表；审批有效期内未处理的记录不会主动清理；桌面端 `exec_command` 未设置默认超时（保持原有行为）。
 - 主机编辑与测试连接（v0.7.0）：`App::update_host(HostUpdate)` 支持部分更新；凭据语义为 `password=Some` 切密码认证、`identity_file=Some` 切私钥认证、均 `None` 保持原凭据（可单独设置/更新私钥口令）；切换认证类型后 best-effort 删除旧 vault 密文。`App::test_connection_draft(TestHostInput)` 用于表单未保存参数测试：传 `password`/`identity_file` 直接测，传 `existing_id` 且未传新凭据时复用已存凭据；测试同样走主机密钥校验（未知指纹会触发确认），但不写入/改动主机记录、不触发预警。CLI 新增 `host edit`，`host test` 扩展未保存参数测试（`saved:false`）。
 - 桌面端增强：统一左侧实例栏 + 无遮罩可拖动弹窗；云平台与主机资产合并（扩展资源标签、ECS 挂载详情、全部云账号范围）；工作台主机拖拽多选与批量编辑（名称/IP 除外，一致预填、不一致留空并统一更新）；注册配置中心左右分栏服务筛选；消息中心独立模块（纯提示/交互、已读未读、时间/页面/等级、气泡概要、本次使用不再提示）；架构视图为纵向单页布局（区域容器、SSH 状态标签与 SSH 内部信息、悬浮详情/筛选/缩放/概览、非卡片元素不展示 KMS/密钥对/运维主机）。
 - 文档拆分（v1.0.0）：`README.md` 面向用户/技术主管（下载、核心功能、安全性、重要链接）；`docs/product.md` 面向有产品思维的研发（理念、方向、判断标准）；`docs/architecture.md`（本文件）面向纯研发（架构、技术选型、代码约定、发布流程）。

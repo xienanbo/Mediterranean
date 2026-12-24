@@ -5,6 +5,9 @@ GitHub release `v<version>` with:
   - Mediterranean_<version>_x64-setup.exe       (installer)
   - Mediterranean_<version>_x64-setup.exe.sig   (updater signature)
   - latest.json                                 (updater endpoint payload)
+  - mediterranean-cli-<version>-x64-windows.zip (standalone CLI binary)
+  - mediterranean-cli-x64-windows.zip           (stable alias for /releases/latest/download/)
+  - SHA256SUMS.txt                              (checksums for CLI zip + installer)
 
 Usage:
   python3 test/publish_release.py                 # build + publish v<version>
@@ -26,6 +29,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "test"))
 import build_installer  # noqa: E402
+import package_cli  # noqa: E402
 
 DEFAULT_REPO = "xienanbo/Mediterranean"
 BUNDLE_DIR = build_installer.BUNDLE_DIR
@@ -117,7 +121,16 @@ def main():
     notes_file = BUNDLE_DIR / f"release-notes-{tag}.md"
     notes_file.write_text(notes + "\n", encoding="utf-8")
 
-    assets = [str(setup), str(sig), str(latest_json)]
+    cli_pkg = package_cli.package(version, include_setup=True)
+
+    assets = [
+        str(setup),
+        str(sig),
+        str(latest_json),
+        str(cli_pkg["zip"]),
+        str(cli_pkg["stable_zip"]),
+        str(cli_pkg["sums"]),
+    ]
     if release_exists(args.repo, tag):
         print(f"release {tag} exists, uploading assets with --clobber")
         gh("release", "upload", tag, *assets, "--clobber", "-R", args.repo)

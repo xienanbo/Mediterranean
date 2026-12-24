@@ -19,3 +19,4 @@ tokio.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 directories.workspace = true
+tracing.workspace = true

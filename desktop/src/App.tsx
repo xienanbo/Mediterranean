@@ -7,6 +7,7 @@ import CloudView from "./CloudView";
 import RegistryView from "./RegistryView";
 import ArchitectureView from "./ArchitectureView";
 import AlertsView from "./AlertsView";
+import ActivityView from "./ActivityView";
 import {
   MessageCenterProvider,
   MessageCenterRail,
@@ -102,6 +103,21 @@ interface PromptEvent {
   reason?: string;
 }
 
+interface ApprovalRequest {
+  id: string;
+  kind: string;
+  target: string;
+  command: string;
+  rule_id: string;
+  reason: string;
+  status: string;
+  created_at: number;
+  expires_at: number;
+  decided_at?: number | null;
+  decided_via?: string | null;
+  consumed_at?: number | null;
+}
+
 
 
 
@@ -116,9 +132,11 @@ function AppContent() {
   const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [contextMenu, setContextMenu] = useState<HostContextMenu | null>(null);
   const [view, setView] = useState<
-    "workspace" | "cloud" | "registry" | "architecture" | "alerts"
+    "workspace" | "cloud" | "registry" | "architecture" | "alerts" | "activity"
   >("workspace");
   const [prompt, setPrompt] = useState<PromptEvent | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const [approvalBusy, setApprovalBusy] = useState(false);
   const [rules, setRules] = useState<PolicyRule[] | null>(null);
   const [knownHosts, setKnownHosts] = useState<KnownHost[] | null>(null);
   const notify = useMessageNotifier();
@@ -204,6 +222,22 @@ function AppContent() {
     return () => {
       unlisten.then((fn) => fn());
     };
+  }, []);
+
+  // 轮询 CLI/AI 通过审批队列发来的高风险确认请求（非本窗口发起）。
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const refresh = async () => {
+      try {
+        const list = await invoke<ApprovalRequest[]>("list_pending_approvals");
+        setPendingApprovals(list);
+      } catch {
+        /* ignore transient errors */
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -390,6 +424,18 @@ function AppContent() {
       await invoke("respond_prompt", { id, approved });
     } catch (err) {
       reportError("响应确认请求失败", err);
+    }
+  }
+
+  async function respondApproval(approval: ApprovalRequest, approved: boolean) {
+    setApprovalBusy(true);
+    try {
+      await invoke("respond_approval", { id: approval.id, approved });
+      setPendingApprovals((prev) => prev.filter((item) => item.id !== approval.id));
+    } catch (err) {
+      reportError(approved ? "批准请求失败" : "拒绝请求失败", err);
+    } finally {
+      setApprovalBusy(false);
     }
   }
 
@@ -636,6 +682,16 @@ function AppContent() {
             >
               预警
             </button>
+            <button
+              onClick={() => setView("activity")}
+              className={`rounded px-2.5 py-1 ${
+                view === "activity"
+                  ? "bg-ink-700 text-sky-300"
+                  : "text-slate-400 hover:bg-ink-800"
+              }`}
+            >
+              执行记录
+            </button>
           </nav>
         </div>
         <WindowControls />
@@ -644,7 +700,7 @@ function AppContent() {
       <div className="flex min-h-0 min-w-0 flex-1">
         <MessageCenterRail
           onNavigatePage={(pageId) => {
-            const pages = ["workspace", "cloud", "registry", "architecture", "alerts"];
+            const pages = ["workspace", "cloud", "registry", "architecture", "alerts", "activity"];
             if (pages.includes(pageId)) {
               setView(pageId as typeof view);
             }
@@ -659,6 +715,8 @@ function AppContent() {
         <ArchitectureView />
       ) : view === "alerts" ? (
         <AlertsView />
+      ) : view === "activity" ? (
+        <ActivityView />
       ) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <SidebarPanel
@@ -1298,6 +1356,83 @@ function AppContent() {
               <button
                 onClick={() => respondPrompt(true)}
                 className="rounded-lg bg-amber-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-amber-500"
+              >
+                允许执行
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingApprovals.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-amber-700/60 bg-ink-900 shadow-2xl">
+            <div className="flex items-center gap-3 border-b border-ink-700 bg-amber-950/30 px-5 py-3.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-base font-bold text-amber-300">
+                !
+              </span>
+              <div className="min-w-0">
+                <div className="text-base font-medium text-amber-300">
+                  CLI / AI 请求执行高危命令
+                </div>
+                <div className="text-[11px] text-amber-200/60">
+                  {pendingApprovals.length > 1
+                    ? `共有 ${pendingApprovals.length} 条待审批，逐条处理；批准后调用方需用 approval_id 重试同一条命令`
+                    : "批准后调用方需用 approval_id 重试同一条命令（5 分钟内有效，仅可使用一次）"}
+                </div>
+              </div>
+            </div>
+            <div className="space-y-3 px-5 py-4 text-sm">
+              <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                <div className="rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
+                  <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
+                    目标主机
+                  </div>
+                  <div className="truncate font-mono text-slate-200">
+                    {pendingApprovals[0].target}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
+                  <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
+                    命中规则
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-rose-900/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                      {pendingApprovals[0].rule_id}
+                    </span>
+                    <span className="text-slate-300">{pendingApprovals[0].reason}</span>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-xs text-slate-400">即将执行的命令</span>
+                  <span className="rounded bg-rose-900/40 px-1.5 py-0.5 text-[10px] text-rose-300">
+                    高危需确认
+                  </span>
+                </div>
+                <CodeBlock
+                  code={pendingApprovals[0].command}
+                  mode="shell"
+                  maxHeightClass="max-h-64"
+                />
+              </div>
+              <div className="font-mono text-[10px] text-slate-500">
+                approval_id: {pendingApprovals[0].id}
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-ink-700 bg-ink-950/60 px-5 py-3">
+              <button
+                disabled={approvalBusy}
+                onClick={() => void respondApproval(pendingApprovals[0], false)}
+                className="rounded-lg border border-ink-600 px-4 py-1.5 text-sm text-slate-300 hover:bg-ink-800 disabled:opacity-50"
+              >
+                拒绝
+              </button>
+              <button
+                disabled={approvalBusy}
+                onClick={() => void respondApproval(pendingApprovals[0], true)}
+                className="rounded-lg bg-amber-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
               >
                 允许执行
               </button>
