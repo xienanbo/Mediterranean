@@ -125,6 +125,8 @@ enum Commands {
 
 #[derive(Subcommand, Debug)]
 enum AgentCmd {
+    /// Install this CLI into the per-user bin directory, add it to PATH and configure AI agents
+    Install(AgentInstallArgs),
     /// Generate and install the Mediterranean skill, rules block and memory pointer
     Setup(AgentSetupArgs),
     /// Check whether generated agent files exist and match this CLI version
@@ -137,6 +139,28 @@ enum AgentCmd {
     },
     /// Print the bootstrap document (same content as repo agent/bootstrap.md)
     Bootstrap,
+}
+
+#[derive(Args, Debug)]
+struct AgentInstallArgs {
+    /// Install directory (defaults to %LOCALAPPDATA%\Mediterranean\bin on Windows)
+    #[arg(long, value_name = "DIR")]
+    install_dir: Option<PathBuf>,
+    /// Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)
+    #[arg(long)]
+    target: Option<String>,
+    /// Scope: user (home directory) | project (current directory)
+    #[arg(long, default_value = "user")]
+    scope: String,
+    /// Override the scope root directory
+    #[arg(long, value_name = "DIR")]
+    root: Option<PathBuf>,
+    /// Do not add the install directory to the user PATH
+    #[arg(long)]
+    skip_path: bool,
+    /// Only install the CLI binary and PATH, skip agent setup
+    #[arg(long)]
+    skip_setup: bool,
 }
 
 #[derive(Args, Debug)]
@@ -3089,6 +3113,76 @@ fn handle_agent(
     started: Instant,
 ) -> Result<(), CliFailure> {
     match command {
+        AgentCmd::Install(args) => {
+            let scope = agent::Scope::parse(&args.scope).map_err(|e| {
+                CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
+                    .with_hint("--scope 可选：user, project")
+            })?;
+            let target = match args.target.as_deref() {
+                Some(value) => Some(agent::Target::parse(value).map_err(|e| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
+                        .with_hint(format!("--target 可选：{}", agent::Target::ALL.join(", ")))
+                })?),
+                None => None,
+            };
+            let result = agent::install_cli(
+                args.install_dir.as_deref(),
+                target,
+                scope,
+                args.root.as_deref(),
+                args.skip_path,
+                args.skip_setup,
+            )
+            .map_err(|e| {
+                CliFailure::new("internal_error", EXIT_ERROR, e)
+                    .with_hint("确认安装目录可写、没有正在占用 CLI 的进程后重试")
+            })?;
+            emit(json_mode, &result, started, |result| {
+                match result.binary_action.as_str() {
+                    "copied" => println!(
+                        "installed CLI v{} to {}",
+                        result.cli_version, result.installed_path
+                    ),
+                    "up_to_date" => println!(
+                        "CLI v{} already installed at {}",
+                        result.cli_version, result.installed_path
+                    ),
+                    "kept_newer" => println!(
+                        "kept newer CLI v{} at {}",
+                        result
+                            .installed_cli_version
+                            .as_deref()
+                            .unwrap_or("unknown"),
+                        result.installed_path
+                    ),
+                    _ => println!(
+                        "CLI v{} is already running from {}",
+                        result.cli_version, result.installed_path
+                    ),
+                }
+                if result.path_updated {
+                    println!("added {} to user PATH", result.install_dir);
+                } else if result.path_present {
+                    println!("{} is already on user PATH", result.install_dir);
+                } else {
+                    println!("user PATH not updated (--skip-path)");
+                }
+                match (&result.setup, result.setup_action.as_str()) {
+                    (Some(setup), _) => {
+                        println!(
+                            "agent files: target={}, scope={}, root={}",
+                            setup.target, setup.scope, setup.root
+                        );
+                        for file in &setup.files {
+                            println!("  [{}] {}", file.action, file.path);
+                        }
+                    }
+                    (None, "up_to_date") => println!("agent files already up to date"),
+                    (None, "skipped") => println!("agent setup skipped"),
+                    (None, action) => println!("agent setup: {action}"),
+                }
+            })?
+        }
         AgentCmd::Setup(args) => {
             let scope = agent::Scope::parse(&args.scope).map_err(|e| {
                 CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)

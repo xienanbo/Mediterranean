@@ -268,8 +268,9 @@ hex(sha256(CR))` → 日期派生密钥三级 HMAC-SHA256。
 - `mediterranean guide [topic]`：11 个内置主题（overview/exec/hosts/modules/cloud/registry/alerts/approvals/agent/jenkins/git），由 `include_str!` 内置在二进制中，与版本一致；`--json` 时包装为 `{topic, content, version, agent_doc_version}`。
 - `mediterranean --json context`：实时状态摘要（版本、数据目录、主机（不含凭据）、Jenkins 服务器名称/URL、登记的 Git 仓库、各类资源数量、策略规则/操作规则数量、待审批请求、agent 状态）；事实不放进注入的记忆，避免过期。
 - 操作规则：`policy list` 的 `operation_rules` 暴露 `git`/`jenkins` 规则族；`git switch` 节点标记 `requires_policy_gate` 与 `operation_policy: "git"`。
-- `mediterranean agent ...`：`setup`（按 target/scope 幂等写入技能、带标记规则块、记忆指针与 `state.json`，`--dry-run` 只预览）、`check`（返回 `installed/stale/cli_changed/missing_files/command`，`stale` 仅在模板版本变化或文件缺失时为真）、`print --kind`、`bootstrap`。
-- 引导页 `agent/bootstrap.md`（仓库根 `agent/`，同时内置到 `mediterranean agent bootstrap`）：只负责「检查/通过 `agent/install.ps1` 一键安装（含 PATH）→ 运行 agent setup → 校验（含 `on_path`）」，不写死版本号，靠 release 稳定别名（`mediterranean-cli-x64-windows.zip`）与 GitHub latest API 解析最新版本。
+- `mediterranean agent ...`：`install`（自安装：把当前 exe 复制到 `%LOCALAPPDATA%\Mediterranean\bin`，同版本同内容跳过、已安装更新版本则保留；写入 HKCU `Environment\Path` 并广播环境变更；默认仅在未安装/`stale`/`cli_changed` 时刷新注入物）、`setup`（按 target/scope 幂等写入技能、带标记规则块、记忆指针与 `state.json`，`--dry-run` 只预览）、`check`（返回 `installed/stale/cli_changed/missing_files/command`，`stale` 仅在模板版本变化或文件缺失时为真）、`print --kind`、`bootstrap`。
+- GUI 集成 CLI：NSIS 安装阶段的 `NSIS_HOOK_POSTINSTALL` 与桌面端每次启动（`desktop/src-tauri/src/cli_integration.rs`）都会用内置 sidecar 执行 `mediterranean --json agent install --scope user`；安装 GUI 必然安装并配置 CLI，无选择项。桌面自动更新/手动重装后同样自动同步；若本机已单独安装更新的 CLI 则保留并用该 CLI 刷新配置。
+- 引导页 `agent/bootstrap.md`（仓库根 `agent/`，同时内置到 `mediterranean agent bootstrap`）：说明 GUI 安装包已自动提供 CLI；仅单独安装 CLI 时通过 `agent/install.ps1` 一键安装（含 PATH）→ 运行 agent setup → 校验（含 `on_path`），不写死版本号，靠 release 稳定别名（`mediterranean-cli-x64-windows.zip`、`Mediterranean_x64-setup.exe`）与 GitHub latest API 解析最新版本。
 - 一键安装脚本 `agent/install.ps1`（Windows PowerShell）：解析最新 release → 下载并校验 `SHA256SUMS.txt` → 解压到 `%LOCALAPPDATA%\Mediterranean\bin` → 写入用户级 PATH → 自动执行 `agent setup`（`--target` 默认按已有 `~/.claude`/`~/.cursor`/`~/.codex` 自动检测）与 `agent check`。
 - 注入量原则：**规则全文且短，必须前置**（安全边界在第一次调用前就生效）；**技能是索引/路由**（命令细节运行时从 manifest/guide/context 取）；**记忆只放指针与用户偏好**（事实用 `context` 实时获取）。模板变动提升 `AGENT_DOC_VERSION`（`crates/cli/src/agent.rs`），`agent check` 据此判断 `stale`。
 
@@ -348,13 +349,14 @@ python3 test/publish_release.py --notes-file release-notes/v1.1.0.md
 ```
 
 - 更新签名密钥：`pnpm tauri signer generate -w ~/.tauri/mediterranean.key` 生成（私钥绝不入库，**丢失后无法再为已安装用户推送更新，务必备份**；公钥写入 `tauri.conf.json` `plugins.updater.pubkey`）。本地构建时通过环境变量 `TAURI_SIGNING_PRIVATE_KEY`（路径或内容）提供给 Tauri。
-- 产物位置：`target/release/bundle/nsis/Mediterranean_<version>_x64-setup.exe` 及其 `.sig`，`latest.json` 由 `publish_release.py` 生成在同一目录；独立 exe 复制到 `bin/Mediterranean-<version>.exe`（仅本地部署用，不入库）；独立 CLI 包由 `test/package_cli.py` 生成到 `dist/mediterranean-cli-<version>-x64-windows.zip`、稳定别名 `dist/mediterranean-cli-x64-windows.zip` 与 `dist/SHA256SUMS.txt`（包含 CLI zip 哈希及安装包哈希），供 AI 一键脚本发布脚本上传。
-- GitHub Actions：`.github/workflows/release.yml`（`workflow_dispatch` 手动触发）在 `windows-latest` 上执行 sidecar 构建 + `tauri-action@v1`（自动创建 Release 并生成 `latest.json`）→ `package_cli.py --include-setup` → `gh release upload` 上传独立 CLI 包与校验和。需在仓库 Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可为空）。
+- 产物位置：`target/release/bundle/nsis/Mediterranean_<version>_x64-setup.exe` 及其 `.sig`，`latest.json` 由 `publish_release.py` 生成在同一目录；独立 exe 复制到 `bin/Mediterranean-<version>.exe`（仅本地部署用，不入库）；独立 CLI 包由 `test/package_cli.py` 生成到 `dist/mediterranean-cli-<version>-x64-windows.zip`、稳定别名 `dist/mediterranean-cli-x64-windows.zip`、安装包稳定别名 `dist/Mediterranean_x64-setup.exe` 与 `dist/SHA256SUMS.txt`（包含 CLI zip、安装包别名哈希），供 AI 一键脚本与 README 直接下载链接使用。
+- GitHub Actions：`.github/workflows/release.yml`（`workflow_dispatch` 手动触发）在 `windows-latest` 上执行 sidecar 构建 + `tauri-action@v1`（自动创建 Release 并生成 `latest.json`）→ `package_cli.py --include-setup` → `gh release upload` 上传独立 CLI 包、安装包稳定别名与校验和。需在仓库 Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可为空）。
 
 ### 7.3 安装包（NSIS）
 
 - 配置：`bundle.windows.nsis` → `languages: ["SimpChinese"]`（中文安装向导）、`installMode: "perMachine"`、`template: "nsis/installer.nsi"`。
-- 自定义模板 `desktop/src-tauri/nsis/installer.nsi` 基于 Tauri CLI 2.13.1 官方 `installer.nsi`，仅修改 `.onInit` 默认安装目录逻辑：存在 D 盘时默认 `D:\Program Files\Mediterranean`，否则回退 `$PROGRAMFILES64\Mediterranean`（C 盘）；用户仍可在目录选择页修改；升级/覆盖安装沿用上次安装目录（模板 `RestorePreviousInstallLocation`）。升级 Tauri CLI 大版本时需按新版本官方模板重新合并该处改动。
+- 自定义模板 `desktop/src-tauri/nsis/installer.nsi` 基于 Tauri CLI 2.13.1 官方 `installer.nsi`，修改两处：`.onInit` 默认安装目录逻辑（存在 D 盘时默认 `D:\Program Files\Mediterranean`，否则回退 `$PROGRAMFILES64\Mediterranean`；用户仍可在目录选择页修改；升级/覆盖安装沿用上次安装目录 `RestorePreviousInstallLocation`），以及 `NSIS_HOOK_POSTINSTALL`——静默调用内置 sidecar `$INSTDIR\mediterranean.exe --json agent install --scope user` 安装并配置 CLI（不等待失败阻断安装，失败时桌面端启动会重试）。升级 Tauri CLI 大版本时需按新版本官方模板重新合并这些改动。
+- CLI 集成：sidecar 由 `test/prepare_sidecar.py` 构建并作为 `externalBin` 打进安装包（落地为 `$INSTDIR\mediterranean.exe`）；`mediterranean agent install` 负责复制到 `%LOCALAPPDATA%\Mediterranean\bin\mediterranean.exe`、写入用户级 PATH（保留原注册表值类型并广播 `WM_SETTINGCHANGE`）、按需刷新 agent 注入物。桌面端 `cli_integration::ensure_cli_installed()` 每次启动执行同一命令以覆盖自动更新/重装/管理员上下文差异。
 
 ### 7.4 自动更新清单（latest.json）
 
@@ -383,8 +385,13 @@ python3 test/publish_release.py --notes-file release-notes/v1.1.0.md
 - **Notifier**：通用 webhook + 飞书机器人（签名校验），规则匹配与冷却去重；后续可增加静默时段/重试/升级。
 - **TrafficSource**：当前架构流量来源为 SSH 主机 `runtime-snapshot` 的 established TCP 套接字采样（`ss -Htinp` + `/proc` 计数差分），后续可接 VPC Flow Log 或云厂商监控。
 
-## 9. 状态与已知限制（v1.2.0）
+## 9. 状态与已知限制（v1.3.0）
 
+- **桌面端集成 CLI（v1.3.0）**：
+  - 新增 `mediterranean agent install`：自安装到 `%LOCALAPPDATA%\Mediterranean\bin`（同版本同内容跳过；已安装更新版本则保留），写 HKCU `Environment\Path` 并广播环境变更，按需执行 agent setup；结果字段 `binary_action/path_updated/path_present/setup_action/setup`；manifest/guide 已更新。
+  - NSIS `NSIS_HOOK_POSTINSTALL` 与桌面端启动共同调用该命令；桌面端启动失败仅记录日志不阻塞启动；安装器阶段以管理员提权上下文执行，若安装时使用了不同的管理员账户，实际用户首次启动桌面端会再次同步到该用户目录。
+  - 卸载桌面端目前不会移除独立 CLI、用户 PATH 条目或 AI 注入物（CLI 支持单独安装，卸载视为保留独立工具）；仅 GUI 安装包会打包 sidecar，单独安装 CLI 不受影响。
+  - `package_cli.py --include-setup` 额外生成安装包稳定别名 `dist/Mediterranean_x64-setup.exe`，README 直接链接到稳定下载别名。
 - **Jenkins 与本地 Git（v1.2.0）**：
   - 新增 `adapter-jenkins`、`adapter-git` 两个 adapter crate 与 `JenkinsApi/JenkinsStore`、`GitOps/GitRepoStore` 端口；`application::{jenkins,git,operation}` 用例；`jenkins_servers/jenkins_jobs/git_repos` 表；`ReleaseView` 桌面页面；CLI `jenkins`/`git` 命令、`guide jenkins/git`、manifest 语义与示例；`AGENT_DOC_VERSION=2`。
   - 操作策略门：`PolicyEngine` 增加 `evaluate_operation`/`operation_rules`（与主机命令规则分族，`policy.toml` 支持 `[[operation_rules]]`）；`git switch`/`--discard` 走共享审批 broker（kind=`git`、target=仓库名、command=规范文本含完整 SHA、一次性）；桌面端操作在 UI 预演+确认后以 `human_approved` 执行（deny 仍生效）。

@@ -3,8 +3,8 @@
 Creates:
   dist/mediterranean-cli-<version>-x64-windows.zip   (contains mediterranean.exe)
   dist/mediterranean-cli-x64-windows.zip             (stable alias for /releases/latest/download/)
-  dist/SHA256SUMS.txt                                (sha256 of the zips, and the
-                                                      installer when present)
+  dist/Mediterranean_x64-setup.exe                   (stable installer alias, with --include-setup)
+  dist/SHA256SUMS.txt                                (sha256 of the zips and installer aliases)
 """
 
 import argparse
@@ -53,10 +53,14 @@ def package(version: str, include_setup: bool = False, out_dir: pathlib.Path | N
     entries = [(zip_digest, zip_name)]
     if stable_name != zip_name:
         entries.append((sha256(stable_path), stable_name))
+    stable_setup = None
     if include_setup:
         setup = BUNDLE_DIR / f"Mediterranean_{version}_x64-setup.exe"
         if setup.exists():
             entries.append((sha256(setup), setup.name))
+            stable_setup = out / "Mediterranean_x64-setup.exe"
+            stable_setup.write_bytes(setup.read_bytes())
+            entries.append((sha256(stable_setup), stable_setup.name))
         else:
             print(f"warning: installer not found, skipping checksum entry: {setup}")
 
@@ -68,8 +72,16 @@ def package(version: str, include_setup: bool = False, out_dir: pathlib.Path | N
     )
     print("cli package:", zip_path)
     print("stable zip: ", stable_path)
+    if stable_setup:
+        print("stable setup:", stable_setup)
     print("checksums:  ", sums)
-    return {"zip": zip_path, "stable_zip": stable_path, "sums": sums, "entries": entries}
+    return {
+        "zip": zip_path,
+        "stable_zip": stable_path,
+        "stable_setup": stable_setup,
+        "sums": sums,
+        "entries": entries,
+    }
 
 
 def main():

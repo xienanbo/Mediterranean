@@ -3119,6 +3119,113 @@
           "args": [
             {
               "global": false,
+              "help": "Install directory (defaults to %LOCALAPPDATA%\\Mediterranean\\bin on Windows)",
+              "long": "install-dir",
+              "name": "install_dir",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "DIR"
+            },
+            {
+              "global": false,
+              "help": "Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)",
+              "long": "target",
+              "name": "target",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "TARGET"
+            },
+            {
+              "global": false,
+              "help": "Scope: user (home directory) | project (current directory)",
+              "long": "scope",
+              "name": "scope",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SCOPE"
+            },
+            {
+              "global": false,
+              "help": "Override the scope root directory",
+              "long": "root",
+              "name": "root",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "DIR"
+            },
+            {
+              "global": false,
+              "help": "Do not add the install directory to the user PATH",
+              "long": "skip-path",
+              "name": "skip_path",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "SKIP_PATH"
+            },
+            {
+              "global": false,
+              "help": "Only install the CLI binary and PATH, skip agent setup",
+              "long": "skip-setup",
+              "name": "skip_setup",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": false,
+              "value_name": "SKIP_SETUP"
+            }
+          ],
+          "confirmation_mode": "none",
+          "data_schema": {
+            "binary_action": "copied | up_to_date | kept_newer | already_installed",
+            "cli_version": "string",
+            "install_dir": "string",
+            "installed_cli_version": "string | null",
+            "installed_path": "string",
+            "path_present": "bool",
+            "path_updated": "bool",
+            "setup": "AgentSetupResult | null",
+            "setup_action": "performed | up_to_date | skipped",
+            "source": "string"
+          },
+          "examples": [
+            "mediterranean --json agent install --scope user",
+            "mediterranean --json agent install --install-dir D:\\Tools\\mediterranean --skip-path --skip-setup"
+          ],
+          "idempotent": true,
+          "notes": "Self-provisioning entry used by the GUI installer and desktop startup: copies this executable to %LOCALAPPDATA%\\Mediterranean\\bin (keeps an already-installed newer standalone CLI), adds that directory to the user PATH, and refreshes agent setup when needed. Idempotent.",
+          "path": "agent install",
+          "requires_human_confirmation": false,
+          "risk": "medium",
+          "side_effect": "modifies_local_state",
+          "subcommands": [],
+          "summary": "Install this CLI into the per-user bin directory, add it to PATH and configure AI agents"
+        },
+        {
+          "args": [
+            {
+              "global": false,
               "help": "Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)",
               "long": "target",
               "name": "target",
@@ -3509,7 +3616,7 @@
       "topic": "approvals"
     },
     {
-      "summary": "AI 接入：agent setup/check/print/bootstrap 与其生成物",
+      "summary": "AI 接入：agent install/setup/check/print/bootstrap 与其生成物",
       "topic": "agent"
     },
     {
@@ -3690,5 +3797,5 @@
   },
   "schema_version": "1.0",
   "usage": "mediterranean [--json] [--data-dir DIR] <command> [options]",
-  "version": "1.2.0"
+  "version": "1.3.0"
 }

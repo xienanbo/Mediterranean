@@ -42,7 +42,7 @@ const TOPICS: &[GuideTopic] = &[
     },
     GuideTopic {
         name: "agent",
-        summary: "AI 接入：agent setup/check/print/bootstrap 与其生成物",
+        summary: "AI 接入：agent install/setup/check/print/bootstrap 与其生成物",
     },
     GuideTopic {
         name: "jenkins",

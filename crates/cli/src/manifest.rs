@@ -201,6 +201,7 @@ fn classify(path: &str) -> (&'static str, bool, &'static str) {
             ("modifies_local_state", false, "none")
         }
         "alert test" => ("sends_external_notification", false, "none"),
+        "agent install" => ("modifies_local_state", true, "none"),
         "agent setup" => ("modifies_local_state", false, "none"),
         "approval approve" | "approval deny" => ("modifies_local_state", false, "human_only"),
         _ => {
@@ -313,6 +314,10 @@ fn examples_for(path: &str) -> Option<Value> {
         "alert rule list" => &["mediterranean --json alert rule list"],
         "alert test" => &["mediterranean --json alert test --message 'smoke test'"],
         "alert history" => &["mediterranean --json alert history --limit 20"],
+        "agent install" => &[
+            "mediterranean --json agent install --scope user",
+            "mediterranean --json agent install --install-dir D:\\Tools\\mediterranean --skip-path --skip-setup",
+        ],
         "agent setup" => &[
             "mediterranean --json agent setup --target claude --scope user --dry-run",
             "mediterranean --json agent setup --target claude --scope user",
@@ -391,6 +396,18 @@ fn data_schema_for(path: &str) -> Option<Value> {
             "command": "string (re-run to refresh injected files)",
             "on_path": "bool (whether `mediterranean` is resolvable from PATH)",
             "on_path_binary": "string | null"
+        })),
+        "agent install" => Some(json!({
+            "cli_version": "string",
+            "source": "string",
+            "install_dir": "string",
+            "installed_path": "string",
+            "binary_action": "copied | up_to_date | kept_newer | already_installed",
+            "installed_cli_version": "string | null",
+            "path_updated": "bool",
+            "path_present": "bool",
+            "setup_action": "performed | up_to_date | skipped",
+            "setup": "AgentSetupResult | null"
         })),
         "agent setup" => Some(json!({
             "target": "string (auto-detected from existing dirs when --target is omitted)",
@@ -484,6 +501,9 @@ fn notes_for(path: &str) -> Option<&'static str> {
         "agent bootstrap" | "agent setup" => Some(
             "One-shot install for users/AI: https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/install.ps1 downloads the latest release, verifies SHA256, installs to %LOCALAPPDATA%\\Mediterranean\\bin, updates user PATH, then runs `agent setup` and `agent check`.",
         ),
+        "agent install" => Some(
+            "Self-provisioning entry used by the GUI installer and desktop startup: copies this executable to %LOCALAPPDATA%\\Mediterranean\\bin (keeps an already-installed newer standalone CLI), adds that directory to the user PATH, and refreshes agent setup when needed. Idempotent.",
+        ),
         "jenkins server add" => Some(
             "Prefer --token-stdin over --token to keep the API token out of argv. Tokens live in the encrypted vault and are never returned by any command.",
         ),
@@ -516,7 +536,7 @@ fn risk_for(path: &str) -> &'static str {
         | "registry source test" | "registry sync"
         | "alert channel add" | "alert channel remove" | "alert rule add"
         | "alert rule remove" | "alert test"
-        | "agent setup" | "approval approve" | "approval deny"
+        | "agent install" | "agent setup" | "approval approve" | "approval deny"
         | "jenkins server add" | "jenkins server remove" | "git repo add" | "git repo remove" => "medium",
         "host list" | "policy check" | "policy list" | "vault list" | "known-hosts list"
         | "module list" | "manifest" | "guide" | "context" | "host" | "policy" | "vault"

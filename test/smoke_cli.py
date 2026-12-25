@@ -313,6 +313,9 @@ def main():
             {"guide", "context", "agent", "approval", "activity", "jenkins", "git"} <= set(paths),
             f"manifest AI/approval commands: {paths}",
         )
+        agent_node = next(c for c in manifest["commands"] if c["path"] == "agent")
+        agent_subs = [c["path"] for c in agent_node["subcommands"]]
+        expect("agent install" in agent_subs, f"manifest agent install missing: {agent_subs}")
         expect(manifest.get("agent_doc_version"), "manifest agent_doc_version")
         expect(
             manifest.get("guides")
@@ -522,6 +525,67 @@ def main():
             and "mediterranean-cli-x64-windows.zip" in body["data"]["content"]
             and "{{" not in body["data"]["content"],
             body,
+        )
+        # 6c. CLI self-install (used by the GUI installer and desktop startup)
+        install_dir = ROOT / "test" / "tmp" / "smoke-cli-install"
+        install_root = ROOT / "test" / "tmp" / "smoke-install-agent"
+        for path in (install_dir, install_root):
+            if path.exists():
+                shutil.rmtree(path)
+        rc, body = run(
+            binary, "agent", "install",
+            "--install-dir", str(install_dir), "--skip-path",
+            "--target", "claude", "--scope", "project", "--root", str(install_root),
+        )
+        expect(
+            rc == 0 and body["data"]["binary_action"] == "copied"
+            and body["data"]["path_updated"] is False
+            and body["data"]["setup_action"] == "performed",
+            f"agent install: {rc} {body}",
+        )
+        installed_exe = pathlib.Path(body["data"]["installed_path"])
+        expect(installed_exe.exists(), f"installed CLI missing: {installed_exe}")
+        installed_version = subprocess.run(
+            [str(installed_exe), "--version"], capture_output=True, text=True, check=True
+        ).stdout
+        expect("mediterranean" in installed_version.lower(), installed_version)
+        expect(
+            all(pathlib.Path(f["path"]).exists() for f in body["data"]["setup"]["files"]),
+            "agent install setup files missing",
+        )
+        rc, body = run(
+            binary, "agent", "install",
+            "--install-dir", str(install_dir), "--skip-path",
+            "--target", "claude", "--scope", "project", "--root", str(install_root),
+        )
+        expect(
+            rc == 0 and body["data"]["binary_action"] == "up_to_date"
+            and all(f["action"] == "unchanged" for f in body["data"]["setup"]["files"]),
+            f"agent install idempotent: {rc} {body}",
+        )
+        rc, body = run(
+            binary, "agent", "install",
+            "--install-dir", str(install_dir), "--skip-path",
+            "--scope", "project", "--root", str(install_root),
+        )
+        expect(
+            rc == 0 and body["data"]["binary_action"] == "up_to_date"
+            and body["data"]["setup_action"] == "up_to_date",
+            f"agent install auto setup skip: {rc} {body}",
+        )
+        # Replacing an existing damaged/old binary must work atomically.
+        installed_exe.write_bytes(b"broken")
+        rc, body = run(
+            binary, "agent", "install",
+            "--install-dir", str(install_dir), "--skip-path",
+            "--scope", "project", "--root", str(install_root),
+        )
+        expect(
+            rc == 0 and body["data"]["binary_action"] == "copied"
+            and "mediterranean" in subprocess.run(
+                [str(installed_exe), "--version"], capture_output=True, text=True, check=True
+            ).stdout.lower(),
+            f"agent install replace: {rc} {body}",
         )
 
         # 6b. alert channels & rules (delivered to a local capture HTTP server)

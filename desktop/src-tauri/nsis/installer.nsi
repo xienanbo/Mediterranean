@@ -88,6 +88,16 @@ ${StrLoc}
 ; Keep above the includes below, they use plugin commands
 !addplugindir "${ADDITIONALPLUGINSPATH}"
 
+; Mediterranean: the GUI installer always provisions the bundled CLI for the
+; current user (copies it to %LOCALAPPDATA%\Mediterranean\bin, adds that
+; directory to the user PATH, refreshes AI skill/rules). Failures are
+; non-fatal: the desktop app runs the same idempotent sync on every start.
+!macro NSIS_HOOK_POSTINSTALL
+  DetailPrint "Installing Mediterranean CLI..."
+  nsExec::ExecToLog '"$INSTDIR\mediterranean.exe" --json agent install --scope user'
+  Pop $0
+!macroend
+
 ; Command line arguments without the executable path
 Var InstallerArgs
 

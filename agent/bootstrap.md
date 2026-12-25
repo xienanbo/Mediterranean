@@ -4,7 +4,9 @@
 
 ## 1. 检查是否已安装
 
-运行 `mediterranean --version`。如果命令可用且能正常输出版本号，直接跳到第 3 步自行校验是否最新/是否 stale；否则执行第 2 步。
+先运行 `mediterranean --version`。如果命令不可用，检查桌面端是否已安装：桌面端安装包（`Mediterranean_x64-setup.exe`）已集成 CLI，安装或升级桌面端后会自动把 `mediterranean.exe` 放到 `%LOCALAPPDATA%\Mediterranean\bin`、加入用户级 PATH 并生成技能/规则；此时重开一个终端再试即可。仍然不可用或只想单独安装 CLI 时执行第 2 步。
+
+如果命令可用且能正常输出版本号，直接跳到第 3 步自行校验是否最新/是否 stale。
 
 ## 2. 安装（Windows，一条命令完成下载、校验、PATH、技能/规则）
 
@@ -27,12 +29,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing htt
 <details>
 <summary>手动安装（脚本不可用时）</summary>
 
-1. 从最新 release 下载：`https://github.com/xienanbo/Mediterranean/releases/latest/download/mediterranean-cli-x64-windows.zip` 和 `https://github.com/xienanbo/Mediterranean/releases/latest/download/SHA256SUMS.txt`。
+1. 从最新 release 直接下载：`https://github.com/xienanbo/Mediterranean/releases/latest/download/mediterranean-cli-x64-windows.zip` 和 `https://github.com/xienanbo/Mediterranean/releases/latest/download/SHA256SUMS.txt`。
 2. 用 `Get-FileHash -Algorithm SHA256` 核对 zip 哈希与 `SHA256SUMS.txt` 一致。
-3. 解压 `mediterranean.exe` 到 `%LOCALAPPDATA%\Mediterranean\bin`，把该目录加入**用户级 PATH**（`[Environment]::SetEnvironmentVariable("Path", ..., "User")`），并对当前会话生效。
+3. 解压后运行 `mediterranean.exe agent install --scope user`（自动复制到 `%LOCALAPPDATA%\Mediterranean\bin`、写入用户级 PATH、生成技能/规则）。
 4. 继续第 3 步。
 
-需要桌面端时也可以用中文安装向导：`https://github.com/xienanbo/Mediterranean/releases/latest`（默认安装到 `D:\Program Files\Mediterranean`，无 D 盘时 `C:\Program Files\Mediterranean`）。
+需要桌面端时直接用中文安装包：`https://github.com/xienanbo/Mediterranean/releases/latest/download/Mediterranean_x64-setup.exe`（默认安装到 `D:\Program Files\Mediterranean`，无 D 盘时 `C:\Program Files\Mediterranean`；安装器内置并自动配置 CLI）。
 
 </details>
 

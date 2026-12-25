@@ -2,7 +2,9 @@
 //! version checks. All content is embedded in the binary so it always matches
 //! the CLI version; `agent check` detects when injected files are stale.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
@@ -100,7 +102,7 @@ pub struct AgentState {
     pub files: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileAction {
     pub path: String,
     /// `create` | `update` | `unchanged`
@@ -109,7 +111,7 @@ pub struct FileAction {
     pub note: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSetupResult {
     pub target: String,
     pub scope: String,
@@ -503,6 +505,415 @@ pub fn user_status() -> Option<AgentCheckResult> {
     check(None, Scope::User, None).ok()
 }
 
+// ---------------------------------------------------------------------------
+// CLI self-installation (used by the GUI installer / desktop startup)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentInstallResult {
+    pub cli_version: String,
+    pub source: String,
+    pub install_dir: String,
+    pub installed_path: String,
+    /// `copied` | `up_to_date` | `kept_newer` | `already_installed`
+    pub binary_action: String,
+    pub installed_cli_version: Option<String>,
+    pub path_updated: bool,
+    pub path_present: bool,
+    /// `performed` | `up_to_date` | `skipped`
+    pub setup_action: String,
+    pub setup: Option<AgentSetupResult>,
+}
+
+fn cli_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "mediterranean.exe"
+    } else {
+        "mediterranean"
+    }
+}
+
+/// Default per-user CLI install directory: `%LOCALAPPDATA%\Mediterranean\bin`
+/// on Windows. Shared with `agent/install.ps1`.
+pub fn default_install_dir() -> Result<PathBuf, String> {
+    if let Some(base) = directories::BaseDirs::new() {
+        return Ok(base.data_local_dir().join("Mediterranean").join("bin"));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return Ok(PathBuf::from(local).join("Mediterranean").join("bin"));
+    }
+    Err("cannot resolve local app data directory; pass --install-dir <DIR>".to_string())
+}
+
+pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let core = text.trim().trim_start_matches('v');
+    let core = core.split(['-', '+']).next().unwrap_or(core);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn version_is_newer(candidate: &str, baseline: &str) -> bool {
+    match (parse_version(candidate), parse_version(baseline)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+fn configure_hidden(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+}
+
+fn run_hidden_output(path: &Path, args: &[String]) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(path);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden(&mut cmd);
+    cmd.output()
+        .map_err(|e| format!("run {}: {e}", path.display()))
+}
+
+fn binary_version(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut cmd = Command::new(path);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_hidden(&mut cmd);
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split_whitespace()
+        .find(|token| parse_version(token).is_some())
+        .map(|token| token.trim_start_matches('v').to_string())
+}
+
+fn files_identical(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let size_a = std::fs::metadata(a)?.len();
+    let size_b = std::fs::metadata(b)?.len();
+    if size_a != size_b {
+        return Ok(false);
+    }
+    let mut fa = std::fs::File::open(a)?;
+    let mut fb = std::fs::File::open(b)?;
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let na = read_up_to(&mut fa, &mut buf_a)?;
+        let nb = read_up_to(&mut fb, &mut buf_b)?;
+        if na != nb {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+        if buf_a[..na] != buf_b[..nb] {
+            return Ok(false);
+        }
+    }
+}
+
+fn read_up_to(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+fn paths_same(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        a == b
+    }
+}
+
+fn copy_file_atomic(source: &Path, dest: &Path) -> Result<(), String> {
+    let name = dest
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("mediterranean.exe");
+    let tmp = dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::copy(source, &tmp).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("copy {} -> {}: {e}", source.display(), tmp.display())
+    })?;
+    let mut last_err = None;
+    for attempt in 0..6 {
+        match std::fs::rename(&tmp, dest) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(format!(
+        "replace {}: {} (close any running `mediterranean` command and retry)",
+        dest.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+fn path_key(entry: &str) -> String {
+    entry
+        .trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+pub fn path_contains(entries: &str, dir: &str) -> bool {
+    let wanted = path_key(dir);
+    if wanted.is_empty() {
+        return false;
+    }
+    entries.split(';').any(|entry| path_key(entry) == wanted)
+}
+
+pub fn append_path_entry(current: &str, dir: &str) -> String {
+    let trimmed = current.trim_end();
+    if trimmed.is_empty() || trimmed.ends_with(';') {
+        format!("{trimmed}{dir}")
+    } else {
+        format!("{trimmed};{dir}")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn encode_utf16z(value: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity((value.len() + 1) * 2);
+    for unit in value.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
+}
+
+#[cfg(target_os = "windows")]
+fn broadcast_environment_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+    let name: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let mut result: usize = 0;
+    // Notify Explorer and other top-level windows so fresh terminals pick up PATH.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            name.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_user_path(dir: &Path) -> Result<(bool, bool), String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
+
+    let dir_text = dir
+        .to_string_lossy()
+        .trim_end_matches('\\')
+        .to_string();
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let env = hkcu
+        .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
+        .map_err(|e| format!("open HKCU\\Environment: {e}"))?;
+    let raw = env.get_raw_value("Path").ok();
+    let current: String = env.get_value("Path").unwrap_or_default();
+    if path_contains(&current, &dir_text) {
+        return Ok((false, true));
+    }
+    let new_value = append_path_entry(&current, &dir_text);
+    let vtype = raw
+        .as_ref()
+        .map(|value| value.vtype.clone())
+        .unwrap_or(REG_EXPAND_SZ);
+    env.set_raw_value(
+        "Path",
+        &winreg::RegValue {
+            bytes: std::borrow::Cow::Owned(encode_utf16z(&new_value)),
+            vtype,
+        },
+    )
+    .map_err(|e| format!("update HKCU\\Environment Path: {e}"))?;
+    broadcast_environment_change();
+    Ok((true, true))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_user_path(_dir: &Path) -> Result<(bool, bool), String> {
+    Ok((false, false))
+}
+
+fn setup_args(target: Option<Target>, scope: Scope, root: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "--json".to_string(),
+        "agent".to_string(),
+        "setup".to_string(),
+        "--scope".to_string(),
+        scope.as_str().to_string(),
+    ];
+    if let Some(target) = target {
+        args.push("--target".to_string());
+        args.push(target.as_str().to_string());
+    }
+    if let Some(root) = root {
+        args.push("--root".to_string());
+        args.push(root.to_string_lossy().into_owned());
+    }
+    args
+}
+
+/// Install this executable into the per-user bin directory (unless a newer CLI
+/// is already there), add that directory to the user PATH and refresh the
+/// AI-agent files. Idempotent: repeated runs only rewrite what changed.
+pub fn install_cli(
+    install_dir: Option<&Path>,
+    target: Option<Target>,
+    scope: Scope,
+    root_override: Option<&Path>,
+    skip_path: bool,
+    skip_setup: bool,
+) -> Result<AgentInstallResult, String> {
+    let source = std::env::current_exe()
+        .map_err(|e| format!("resolve current executable: {e}"))?;
+    let install_dir = match install_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => default_install_dir()?,
+    };
+    let dest = install_dir.join(cli_binary_name());
+    std::fs::create_dir_all(&install_dir)
+        .map_err(|e| format!("create {}: {e}", install_dir.display()))?;
+
+    let same_file = paths_same(&source, &dest);
+    let installed_before = binary_version(&dest);
+    let binary_action;
+    if same_file {
+        binary_action = "already_installed".to_string();
+    } else if installed_before
+        .as_deref()
+        .is_some_and(|version| version_is_newer(version, CLI_VERSION))
+    {
+        binary_action = "kept_newer".to_string();
+    } else if dest.is_file()
+        && installed_before.as_deref() == Some(CLI_VERSION)
+        && files_identical(&source, &dest).unwrap_or(false)
+    {
+        binary_action = "up_to_date".to_string();
+    } else {
+        copy_file_atomic(&source, &dest)?;
+        binary_action = "copied".to_string();
+    }
+    let installed_cli_version = if binary_action == "kept_newer" {
+        installed_before
+    } else {
+        Some(CLI_VERSION.to_string())
+    };
+
+    let (path_updated, path_present) = if skip_path {
+        let present = std::env::var_os("PATH")
+            .map(|path| path_contains(&path.to_string_lossy(), &install_dir.to_string_lossy()))
+            .unwrap_or(false);
+        (false, present)
+    } else {
+        ensure_user_path(&install_dir)?
+    };
+
+    let mut setup_result = None;
+    let setup_action;
+    if skip_setup {
+        setup_action = "skipped".to_string();
+    } else if binary_action == "kept_newer" {
+        // Keep the newer standalone CLI and configure agent docs with it so
+        // injected files match its template/version.
+        let args = setup_args(target, scope, root_override);
+        let output = run_hidden_output(&dest, &args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "installed newer CLI at {} failed agent setup: {}",
+                dest.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        if let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+            if let Some(data) = envelope.get("data").cloned() {
+                setup_result = serde_json::from_value::<AgentSetupResult>(data).ok();
+            }
+        }
+        setup_action = "performed".to_string();
+    } else {
+        let needs_setup = match target {
+            Some(_) => true,
+            None => {
+                let state = check(None, scope, root_override)?;
+                !state.installed || state.stale || state.cli_changed
+            }
+        };
+        if needs_setup {
+            let root = resolve_root(scope, root_override)?;
+            let resolved_target = match target {
+                Some(target) => target,
+                None => Target::detect(&root),
+            };
+            setup_result = Some(setup(resolved_target, scope, root_override, false)?);
+            setup_action = "performed".to_string();
+        } else {
+            setup_action = "up_to_date".to_string();
+        }
+    }
+
+    Ok(AgentInstallResult {
+        cli_version: CLI_VERSION.to_string(),
+        source: source.to_string_lossy().into_owned(),
+        install_dir: install_dir.to_string_lossy().into_owned(),
+        installed_path: dest.to_string_lossy().into_owned(),
+        binary_action,
+        installed_cli_version,
+        path_updated,
+        path_present,
+        setup_action,
+        setup: setup_result,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,5 +1030,26 @@ mod tests {
         assert_eq!(text, std::fs::read_to_string(&claude_md).unwrap());
         assert!(first.files.iter().any(|f| f.path.ends_with("SKILL.md")));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn version_parsing_and_comparison() {
+        assert_eq!(parse_version("1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_version("v1.2"), Some((1, 2, 0)));
+        assert_eq!(parse_version("1.2.3-beta+meta"), Some((1, 2, 3)));
+        assert!(parse_version("not-a-version").is_none());
+        assert!(version_is_newer("1.10.0", "1.9.9"));
+        assert!(!version_is_newer("1.2.0", "1.2.0"));
+        assert!(!version_is_newer("1.1.9", "1.2.0"));
+    }
+
+    #[test]
+    fn path_matching_and_append_preserve_existing_entries() {
+        assert!(path_contains(r"C:\Windows;C:\Tools\", "c:/tools"));
+        assert!(path_contains(r#""C:\Program Files\X";D:\bin"#, r"C:\Program Files\X\"));
+        assert!(!path_contains(r"C:\Windows;C:\Tools", r"C:\Tool"));
+        assert_eq!(append_path_entry("", r"C:\a"), r"C:\a");
+        assert_eq!(append_path_entry(r"C:\a;", r"C:\b"), r"C:\a;C:\b");
+        assert_eq!(append_path_entry(r"C:\a", r"C:\b"), r"C:\a;C:\b");
     }
 }

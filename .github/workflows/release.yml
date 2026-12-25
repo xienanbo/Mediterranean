@@ -67,4 +67,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          gh release upload "v$version" dist/mediterranean-cli-*.zip dist/SHA256SUMS.txt --clobber
+          gh release upload "v$version" dist/mediterranean-cli-*.zip dist/Mediterranean_x64-setup.exe dist/SHA256SUMS.txt --clobber

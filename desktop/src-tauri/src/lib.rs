@@ -1,3 +1,5 @@
+mod cli_integration;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1276,6 +1278,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            // Installing/updating/running the desktop app always keeps the
+            // bundled standalone CLI installed, on PATH and configured.
+            if let Err(err) = cli_integration::ensure_cli_installed() {
+                eprintln!("Mediterranean CLI integration skipped: {err}");
+            }
             let pending = Arc::new(PendingPrompts::new());
             let prompts = DesktopPrompts {
                 app: app.handle().clone(),

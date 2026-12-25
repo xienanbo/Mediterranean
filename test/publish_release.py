@@ -2,12 +2,13 @@
 
 Generates `latest.json` (Tauri updater static manifest) and creates/updates the
 GitHub release `v<version>` with:
-  - Mediterranean_<version>_x64-setup.exe       (installer)
+  - Mediterranean_<version>_x64-setup.exe       (installer, bundles GUI + CLI)
   - Mediterranean_<version>_x64-setup.exe.sig   (updater signature)
+  - Mediterranean_x64-setup.exe                 (stable alias for /releases/latest/download/)
   - latest.json                                 (updater endpoint payload)
   - mediterranean-cli-<version>-x64-windows.zip (standalone CLI binary)
   - mediterranean-cli-x64-windows.zip           (stable alias for /releases/latest/download/)
-  - SHA256SUMS.txt                              (checksums for CLI zip + installer)
+  - SHA256SUMS.txt                              (checksums for CLI zips + installers)
 
 Usage:
   python3 test/publish_release.py                 # build + publish v<version>
@@ -131,6 +132,8 @@ def main():
         str(cli_pkg["stable_zip"]),
         str(cli_pkg["sums"]),
     ]
+    if cli_pkg.get("stable_setup"):
+        assets.append(str(cli_pkg["stable_setup"]))
     if release_exists(args.repo, tag):
         print(f"release {tag} exists, uploading assets with --clobber")
         gh("release", "upload", tag, *assets, "--clobber", "-R", args.repo)

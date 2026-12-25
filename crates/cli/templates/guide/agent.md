@@ -3,11 +3,19 @@
 Mediterranean 自带面向 AI 的引导物生成器：引导文档只负责安装二进制，技能、规则与记忆指针由当前版本的二进制生成，避免文档与命令漂移。
 
 ## 一键安装（给 AI 和用户）
-- 用户只需把仓库地址或 `https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/bootstrap.md` 发给 AI。
-- `agent/install.ps1`（Windows）：解析最新 release → 下载独立 CLI 包 → 校验 `SHA256SUMS.txt` → 解压到 `%LOCALAPPDATA%\Mediterranean\bin` → 写入用户级 PATH → 自动运行 `agent setup` 与 `agent check`。参数：`-Version <x.y.z>`、`-Target`、`-Scope`、`-SkipSetup`、`-InstallDir`。
-- release 同时提供稳定别名 `mediterranean-cli-x64-windows.zip` 与 `SHA256SUMS.txt`，可用 `/releases/latest/download/` 固定 URL 获取。
+- **桌面端安装包已集成 CLI（不可选择）**：安装/升级桌面端时，安装器与桌面端启动都会用内置 sidecar 执行 `mediterranean agent install --scope user`，自动把 CLI 装到 `%LOCALAPPDATA%\Mediterranean\bin`、写入用户级 PATH，并生成/刷新 AI 技能与规则；如果本机已单独安装更新的 CLI 则保留较新版本并用它刷新配置。
+- 单独安装 CLI（不装桌面端）：
+  - `agent/install.ps1`（Windows）：解析最新 release → 下载独立 CLI 包 → 校验 `SHA256SUMS.txt` → 解压到 `%LOCALAPPDATA%\Mediterranean\bin` → 写入用户级 PATH → 自动运行 `agent setup` 与 `agent check`。参数：`-Version <x.y.z>`、`-Target`、`-Scope`、`-SkipSetup`、`-InstallDir`。
+  - 或解压独立 CLI 包后执行 `mediterranean agent install --scope user`。
+- 用户也可以把仓库地址或 `https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/bootstrap.md` 发给 AI。
+- release 同时提供稳定别名 `mediterranean-cli-x64-windows.zip`、`Mediterranean_x64-setup.exe` 与 `SHA256SUMS.txt`，可用 `/releases/latest/download/` 固定 URL 直接下载。
 
 ## 命令
+- `mediterranean agent install [--install-dir <DIR>] [--target ...] [--scope user|project] [--root <DIR>] [--skip-path] [--skip-setup]`
+  - 把当前可执行文件安装到用户目录（默认 `%LOCALAPPDATA%\Mediterranean\bin\mediterranean.exe`；目标位置已有更新版本时保留并改用该版本刷新配置）；相同版本的相同二进制不重复复制。
+  - 把安装目录写入当前用户 PATH（Windows 注册表 `HKCU\Environment\Path`，保留原值类型并广播环境变更）。
+  - 未指定 `--target` 时检查注入状态，仅在未安装、`stale` 或 `cli_changed` 时自动运行 `setup`；指定 `--target` 时总会执行。
+  - 结果：`{ cli_version, source, install_dir, installed_path, binary_action(copied|up_to_date|kept_newer|already_installed), installed_cli_version, path_updated, path_present, setup_action(performed|up_to_date|skipped), setup }`。
 - `mediterranean agent setup [--target claude|cursor|codex|generic] [--scope user|project] [--dry-run] [--root <DIR>]`
   - 省略 `--target` 时自动检测：根目录下存在 `.claude` → `claude`，否则 `.cursor` → `cursor`，否则 `.codex` → `codex`，都没有 → `generic`。
   - `scope` 默认 `user`（`project` 以当前目录为根；`--root` 可覆盖根目录）。
