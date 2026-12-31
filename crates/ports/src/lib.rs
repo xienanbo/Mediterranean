@@ -7,6 +7,7 @@ pub mod cloud;
 pub mod error;
 pub mod events;
 pub mod git;
+pub mod gitlab;
 pub mod hosts;
 pub mod jenkins;
 pub mod message;
@@ -23,11 +24,13 @@ pub use cloud::{CloudCredentials, CloudProvider, CloudStore};
 pub use error::PortError;
 pub use events::EventSink;
 pub use git::{
-    GitCommit, GitOps, GitRepoStore, GitStatus, GitSwitchOutcome, GitSyncResult,
+    GitCommit, GitHttpAuth, GitOps, GitRepoStore, GitStatus, GitSwitchOutcome, GitSyncResult,
 };
+pub use gitlab::{GitLabApi, GitLabConn, GitLabProjectInfo, GitLabStore};
 pub use hosts::{HostRepository, KnownHostsStore};
 pub use jenkins::{
-    JenkinsApi, JenkinsBuildInfo, JenkinsChange, JenkinsConn, JenkinsJobInfo, JenkinsStore,
+    JenkinsApi, JenkinsBuildInfo, JenkinsChange, JenkinsConn, JenkinsJobConfigInfo, JenkinsJobInfo,
+    JenkinsStore,
 };
 pub use message::MessageStore;
 pub use policy::PolicyEngine;

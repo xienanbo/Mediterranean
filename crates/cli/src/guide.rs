@@ -10,19 +10,15 @@ pub struct GuideTopic {
 const TOPICS: &[GuideTopic] = &[
     GuideTopic {
         name: "overview",
-        summary: "能力发现、JSON 信封、退出码与安全模型",
+        summary: "能力发现、原生输出、退出码与安全模型",
     },
     GuideTopic {
         name: "exec",
-        summary: "远程命令执行：预演、超时、输出截断、策略与审批流程",
+        summary: "远程命令执行：原生输出/退出码、批量目标、策略与审批流程",
     },
     GuideTopic {
         name: "hosts",
-        summary: "主机管理、凭据安全输入、known_hosts 主机密钥信任",
-    },
-    GuideTopic {
-        name: "modules",
-        summary: "内置巡检模块（system-overview/log-view/files/arthas/runtime-snapshot）",
+        summary: "主机管理、最简主机列表 hosts、凭据安全输入、known_hosts 主机密钥信任",
     },
     GuideTopic {
         name: "cloud",
@@ -58,7 +54,6 @@ const CONTENTS: &[(&str, &str)] = &[
     ("overview", include_str!("../templates/guide/overview.md")),
     ("exec", include_str!("../templates/guide/exec.md")),
     ("hosts", include_str!("../templates/guide/hosts.md")),
-    ("modules", include_str!("../templates/guide/modules.md")),
     ("cloud", include_str!("../templates/guide/cloud.md")),
     ("registry", include_str!("../templates/guide/registry.md")),
     ("alerts", include_str!("../templates/guide/alerts.md")),

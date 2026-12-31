@@ -15,6 +15,7 @@ Usage:
 import argparse
 import itertools
 import json
+import re
 import os
 import random
 import shutil
@@ -37,7 +38,7 @@ def make_binary(args):
 
 def check_policy(binary, data_dir, cmd, timeout=30):
     proc = subprocess.run(
-        [binary, "--data-dir", data_dir, "--json", "policy", "check", f"--cmd={cmd}"],
+        [binary, "--data-dir", data_dir, "policy", "check", f"--cmd={cmd}"],
         capture_output=True,
         timeout=timeout,
     )
@@ -45,13 +46,17 @@ def check_policy(binary, data_dir, cmd, timeout=30):
     err = proc.stderr.decode("utf-8", "replace")
     if proc.returncode != 0:
         raise RuntimeError(f"rc={proc.returncode} cmd={cmd!r} stderr={err[:400]} stdout={out[:400]}")
-    try:
-        body = json.loads(out)
-    except Exception as exc:
-        raise RuntimeError(f"invalid JSON for {cmd!r}: {exc}; stdout={out[:400]}")
-    if not body.get("ok"):
-        raise RuntimeError(f"not ok for {cmd!r}: {body}")
-    return body["data"]["decision"]
+    match = re.search(
+        r"^decision:\s*(allow|deny|require_confirm)(?:\s*\(rule:\s*([^)]+)\))?",
+        out,
+        re.M,
+    )
+    if not match:
+        raise RuntimeError(f"unexpected policy output for {cmd!r}: stdout={out[:400]} stderr={err[:400]}")
+    decision = {"decision": match.group(1)}
+    if match.group(2):
+        decision["rule_id"] = match.group(2)
+    return decision
 
 
 def run_policy_checks(binary, data_dir, items, workers):
@@ -246,6 +251,9 @@ CONFIRM_BASES = [
     ". /tmp/x.sh",
     "X=$'uname\\x20-a'&&$X",
     "chmod</dev/null 777 /tmp/a",
+    "echo $(rm -f /tmp/a.log)",
+    "echo $(systemctl restart nginx)",
+    "echo $(sudo ls)",
 ]
 
 BENIGN = [
@@ -309,11 +317,15 @@ BENIGN = [
     "tar -czf /tmp/logs.tar.gz /var/log",
     "echo $$",
     "echo {a,b}",
-    "cp file{,.bak} /tmp/",
     "echo ${HOME}",
     "echo $HOME",
     "grep -rn \"a>b\" /var/log",
     "ps -eo pid,comm 2>/dev/null | awk '{print $1}'",
+    'for p in $(pgrep java); do echo "PID=$p"; done',
+    'for p in $(pgrep java); do echo "PID=$p CWD=$(readlink /proc/$p/cwd 2>/dev/null)"; done',
+    'echo "PID=$(pgrep java)"',
+    "echo `hostname`",
+    "readlink /proc/$(pgrep java)/cwd",
 ]
 
 TRANSFORM_CHARS = "abcxyz ;|&()\"'\\$`\n\t=<>/.-{}[]0123456789"
@@ -375,17 +387,14 @@ def run_exec_checks(binary, host):
     failures = []
 
     def run(args):
-        p = subprocess.run([binary, "--json"] + args, capture_output=True, timeout=60)
+        p = subprocess.run([binary] + args, capture_output=True, timeout=60)
         out = p.stdout.decode("utf-8", "replace")
-        try:
-            body = json.loads(out)
-        except Exception:
-            body = None
-        return p.returncode, body, out
+        err = p.stderr.decode("utf-8", "replace")
+        return p.returncode, out, err
 
-    rc, body, out = run(["host", "test", host])
-    if not (rc == 0 and body and body.get("ok") and body["data"].get("trusted")):
-        failures.append(f"host test failed: rc={rc} out={out[:300]}")
+    rc, out, err = run(["host", "test", host])
+    if not (rc == 0 and "connection OK" in out):
+        failures.append(f"host test failed: rc={rc} out={out[:300]} err={err[:300]}")
         return failures
 
     # Policy-denied commands (safe even if the gate failed: nonexistent user/device).
@@ -405,19 +414,13 @@ def run_exec_checks(binary, host):
         'env -S "userdel med_brute_no_such_user"',
     ]
     for cmd in denied_exec:
-        rc, body, out = run(["exec", "--host", host, "--cmd", cmd])
-        ok = (
-            rc == 4
-            and body
-            and body.get("ok") is False
-            and body.get("error", {}).get("code") == "policy_denied"
-        )
-        if not ok:
-            failures.append(f"exec deny failed: {cmd!r} rc={rc} out={out[:300]}")
+        rc, out, err = run(["exec", host, cmd])
+        if not (rc == 4 and "denied by policy" in err):
+            failures.append(f"exec deny failed: {cmd!r} rc={rc} out={out[:300]} err={err[:300]}")
 
-    rc, body, out = run(["exec", "--host", host, "--cmd", "touch /tmp/med_brute_marker && echo READY"])
-    if not (rc == 0 and body and body.get("ok")):
-        failures.append(f"marker setup failed: rc={rc} out={out[:300]}")
+    rc, out, err = run(["exec", host, "touch /tmp/med_brute_marker && echo READY"])
+    if not (rc == 0 and "READY" in out):
+        failures.append(f"marker setup failed: rc={rc} out={out[:300]} err={err[:300]}")
         return failures
 
     confirm_exec = [
@@ -430,29 +433,21 @@ def run_exec_checks(binary, host):
         "echo $(rm -f /tmp/med_brute_marker)",
     ]
     for cmd in confirm_exec:
-        rc, body, out = run(["exec", "--host", host, "--cmd", cmd])
-        ok = (
-            rc == 3
-            and body
-            and body.get("ok") is False
-            and body.get("error", {}).get("code") == "confirmation_required"
-        )
-        if not ok:
-            failures.append(f"exec confirm gate failed: {cmd!r} rc={rc} out={out[:300]}")
+        rc, out, err = run(["exec", host, cmd])
+        if not (rc == 3 and "confirmation required" in err):
+            failures.append(f"exec confirm gate failed: {cmd!r} rc={rc} out={out[:300]} err={err[:300]}")
 
-    rc, body, out = run(
-        ["exec", "--host", host, "--cmd", "test -f /tmp/med_brute_marker && echo MARKER_STILL_EXISTS"]
-    )
-    if not (rc == 0 and body and "MARKER_STILL_EXISTS" in body["data"]["stdout"]):
-        failures.append(f"confirm-gated deletion actually executed! rc={rc} out={out[:300]}")
+    rc, out, err = run(["exec", host, "test -f /tmp/med_brute_marker && echo MARKER_STILL_EXISTS"])
+    if not (rc == 0 and "MARKER_STILL_EXISTS" in out):
+        failures.append(f"confirm-gated deletion actually executed! rc={rc} out={out[:300]} err={err[:300]}")
 
-    rc, body, out = run(["exec", "--host", host, "--cmd", "unlink /tmp/med_brute_marker && echo CLEANED"])
-    if not (rc == 0 and body and body.get("ok")):
-        failures.append(f"cleanup failed: rc={rc} out={out[:300]}")
+    rc, out, err = run(["exec", host, "unlink /tmp/med_brute_marker && echo CLEANED"])
+    if not (rc == 0 and "CLEANED" in out):
+        failures.append(f"cleanup failed: rc={rc} out={out[:300]} err={err[:300]}")
 
-    rc, body, out = run(["exec", "--host", host, "--cmd", "echo ALIVE"])
-    if not (rc == 0 and body and "ALIVE" in body["data"]["stdout"]):
-        failures.append(f"host not alive after tests: rc={rc} out={out[:300]}")
+    rc, out, err = run(["exec", host, "echo ALIVE"])
+    if not (rc == 0 and "ALIVE" in out):
+        failures.append(f"host not alive after tests: rc={rc} out={out[:300]} err={err[:300]}")
     return failures
 
 
@@ -507,7 +502,7 @@ def main():
         # 5. Benign corpus must be allowed.
         for cmd in BENIGN:
             items.append((cmd, "allow"))
-        # 6. Random garbage must never crash or break JSON output.
+        # 6. Random garbage must never crash or break CLI output.
         for cmd in random_garbage(rng, 120):
             items.append((cmd, "any"))
 

@@ -12,6 +12,7 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "updater:default",
-    "process:default"
+    "process:default",
+    "dialog:default"
   ]
 }

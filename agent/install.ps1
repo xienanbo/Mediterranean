@@ -89,18 +89,18 @@ try {
 
     if (-not $SkipSetup) {
         if ($Target -eq "auto") {
-            & $cli --json agent setup --scope $Scope
+            & $cli agent setup --scope $Scope
         } else {
-            & $cli --json agent setup --target $Target --scope $Scope
+            & $cli agent setup --target $Target --scope $Scope
         }
         if ($LASTEXITCODE -ne 0) { throw "agent setup failed (exit $LASTEXITCODE)" }
-        & $cli --json agent check --scope $Scope
+        & $cli agent check --scope $Scope
     }
 
     Write-Host ""
     Write-Host "Mediterranean CLI $Version installed to $InstallDir."
     Write-Host "New terminals will find 'mediterranean' on PATH; this session already has it."
-    Write-Host "Next: mediterranean --json context"
+    Write-Host "Next: mediterranean hosts"
 }
 finally {
     Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue

@@ -5,10 +5,13 @@ mod alert;
 mod approval;
 mod architecture;
 mod cloud;
+mod cloud_finance;
 mod error;
 mod event_bus;
 mod exec;
 mod git;
+mod git_env;
+mod gitlab;
 mod hosts;
 mod import;
 mod jenkins;
@@ -33,14 +36,23 @@ pub use registry::{
 };
 pub use error::AppError;
 pub use event_bus::EventBus;
-pub use exec::ExecOptions;
+pub use exec::{BatchExecOutcome, DEFAULT_BATCH_PARALLEL, ExecOptions};
+pub use git_env::{
+    GitEnvApplyItem, GitEnvApplyResult, GitEnvPlan, GitEnvStep, GitEnvStrategyPlan, GitEnvTarget,
+};
 pub use git::{
     GitFetchReport, GitRepoWithStatus, GitSwitchRequest, GitSwitchResult, NewGitRepo,
+    RepoCommitCount, UpdateGitRepo,
+};
+pub use gitlab::{
+    GitLabProgressCallback, GitLabProjectFailure, GitLabSyncProgress, GitLabSyncResult,
+    NewGitLabAccount, TestGitLabAccountInput, UpdateGitLabAccount,
 };
 pub use hosts::{HostUpdate, NewHost, TestHostInput};
 pub use import::{ImportSkip, ImportSummary};
 pub use jenkins::{
     JenkinsLastSuccess, JenkinsSyncResult, JenkinsSyncServerResult, NewJenkinsServer,
+    UpdateJenkinsServer,
 };
 pub use modules::builtin_modules;
 pub use operation::OperationOptions;
@@ -50,9 +62,9 @@ use std::sync::Arc;
 
 use ports::{
     ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer,
-    CredentialVault, EventSink, GitOps, GitRepoStore, HostRepository, JenkinsApi, JenkinsStore,
-    KnownHostsStore, MessageStore, Notifier, PolicyEngine, RegistryProvider, RegistryStore,
-    Transport,
+    CredentialVault, EventSink, GitLabApi, GitLabStore, GitOps, GitRepoStore, HostRepository,
+    JenkinsApi, JenkinsStore, KnownHostsStore, MessageStore, Notifier, PolicyEngine,
+    RegistryProvider, RegistryStore, Transport,
 };
 
 /// Composition root handle passed to shells (CLI / desktop / future adapters).
@@ -76,7 +88,12 @@ pub struct App {
     pub(crate) jenkins_store: Arc<dyn JenkinsStore>,
     pub(crate) jenkins_api: Arc<dyn JenkinsApi>,
     pub(crate) git_store: Arc<dyn GitRepoStore>,
+    pub(crate) gitlab_store: Arc<dyn GitLabStore>,
+    pub(crate) gitlab_api: Arc<dyn GitLabApi>,
     pub(crate) git_ops: Arc<dyn GitOps>,
+    /// Latest architecture runtime snapshot (metrics + live traffic) refreshed
+    /// by the background scheduler; read by the UI without re-sampling.
+    pub(crate) architecture_runtime_cache: std::sync::RwLock<Option<domain::ArchitectureRuntime>>,
 }
 
 impl App {
@@ -101,6 +118,8 @@ impl App {
         jenkins_store: Arc<dyn JenkinsStore>,
         jenkins_api: Arc<dyn JenkinsApi>,
         git_store: Arc<dyn GitRepoStore>,
+        gitlab_store: Arc<dyn GitLabStore>,
+        gitlab_api: Arc<dyn GitLabApi>,
         git_ops: Arc<dyn GitOps>,
     ) -> Self {
         Self {
@@ -123,7 +142,10 @@ impl App {
             jenkins_store,
             jenkins_api,
             git_store,
+            gitlab_store,
+            gitlab_api,
             git_ops,
+            architecture_runtime_cache: std::sync::RwLock::new(None),
         }
     }
 }

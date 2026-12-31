@@ -36,7 +36,7 @@ export function NodeDetailPanel({
   onClose,
 }: NodeDetailPanelProps) {
   return (
-<aside className="absolute right-3 top-14 z-40 w-80 overflow-y-auto rounded-lg border border-ink-600 bg-ink-900/95 p-3 text-xs shadow-2xl backdrop-blur-sm" style={{ maxHeight: "calc(100% - 190px)" }}>
+<aside className="absolute right-3 top-24 z-40 w-80 overflow-y-auto rounded-lg border border-ink-600 bg-ink-900/95 p-3 text-xs shadow-2xl backdrop-blur-sm" style={{ maxHeight: "calc(100% - 220px)" }}>
   <div className="mb-2 flex items-center justify-between">
     <span className="font-medium text-slate-300">节点详情</span>
     <button

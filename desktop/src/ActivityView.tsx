@@ -1,19 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { listActivity } from "./api/approvals";
+import { useAsyncData } from "./hooks/useAsyncData";
 import { formatTime } from "./lib/format";
 import { btnGhostCls } from "./lib/ui";
-
-interface ActivityRecord {
-  id: number;
-  ts: number;
-  actor: string;
-  kind: string;
-  target: string;
-  command?: string | null;
-  ok: boolean;
-  exit_code?: number | null;
-  summary: string;
-}
+import type { ActivityRecord } from "./api/types";
 
 const KIND_LABELS: Record<string, string> = {
   exec: "执行命令",
@@ -41,28 +30,15 @@ const ACTOR_STYLES: Record<string, string> = {
 };
 
 export default function ActivityView() {
-  const [records, setRecords] = useState<ActivityRecord[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await invoke<ActivityRecord[]>("list_activity", { limit: 200 });
-      setRecords(list);
-      setError(null);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 5000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  const {
+    data: records = [],
+    loading,
+    error,
+    reload: load,
+  } = useAsyncData<ActivityRecord[]>(() => listActivity(200), [], {
+    initial: [],
+    domains: ["activity"],
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -70,7 +46,7 @@ export default function ActivityView() {
         <div className="flex items-center gap-3">
           <span className="text-sm font-medium text-slate-200">执行记录</span>
           <span className="text-xs text-slate-500">
-            CLI / AI 与桌面端的远程命令、策略拦截与确认请求（最近 200 条，5 秒自动刷新）
+            CLI / AI 与桌面端的远程命令、策略拦截与确认请求（最近 200 条，后台调度自动刷新）
           </span>
         </div>
         <button type="button" onClick={() => void load()} className={btnGhostCls} disabled={loading}>

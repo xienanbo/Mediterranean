@@ -115,7 +115,7 @@ pub(crate) fn link_instance_to_host<'a>(
 }
 
 impl App {
-    fn cloud_provider(&self, provider: &str) -> Option<Arc<dyn CloudProvider>> {
+    pub(crate) fn cloud_provider(&self, provider: &str) -> Option<Arc<dyn CloudProvider>> {
         self.cloud_providers
             .iter()
             .find(|p| p.provider() == provider)
@@ -345,7 +345,7 @@ impl App {
         (metrics, warnings)
     }
 
-    async fn load_cloud_credentials(
+    pub(crate) async fn load_cloud_credentials(
         &self,
         account: &CloudAccount,
     ) -> Result<CloudCredentials, AppError> {

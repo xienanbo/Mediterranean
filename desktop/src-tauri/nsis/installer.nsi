@@ -94,7 +94,7 @@ ${StrLoc}
 ; non-fatal: the desktop app runs the same idempotent sync on every start.
 !macro NSIS_HOOK_POSTINSTALL
   DetailPrint "Installing Mediterranean CLI..."
-  nsExec::ExecToLog '"$INSTDIR\mediterranean.exe" --json agent install --scope user'
+  nsExec::ExecToLog '"$INSTDIR\mediterranean.exe" agent install --scope user'
   Pop $0
 !macroend
 

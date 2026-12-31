@@ -1,5 +1,10 @@
-import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import {
+  addCloudAccount,
+  testCloudAccountDraft,
+  updateCloudAccount,
+} from "../api/cloud";
+import { toErrorMessage } from "../api/errors";
 import { parseRegions } from "../lib/format";
 import { formInputCls } from "../lib/ui";
 import type { CloudAccount } from "./model";
@@ -7,17 +12,27 @@ import type { CloudAccount } from "./model";
 export function CloudAccountForm({
   mode,
   account,
+  initialProvider,
   onSaved,
   onCancel,
+  embedded = false,
+  formId,
+  testNonce = 0,
+  onActionState,
 }: {
   mode: "add" | "edit";
   account?: CloudAccount;
+  initialProvider?: "aliyun" | "huawei" | "tencent";
   onSaved: (account: CloudAccount) => void | Promise<void>;
   onCancel: () => void;
+  embedded?: boolean;
+  formId?: string;
+  testNonce?: number;
+  onActionState?: (state: { busy: boolean; testing: boolean }) => void;
 }) {
   const isEdit = mode === "edit";
   const [name, setName] = useState(account?.name ?? "");
-  const [provider, setProvider] = useState(account?.provider ?? "aliyun");
+  const [provider, setProvider] = useState(account?.provider ?? initialProvider ?? "aliyun");
   const [accessKeyId, setAccessKeyId] = useState(account?.access_key_id ?? "");
   const [secretAccessKey, setSecretAccessKey] = useState("");
   const [regions, setRegions] = useState(account?.regions.join(", ") ?? "");
@@ -26,6 +41,15 @@ export function CloudAccountForm({
   const [testError, setTestError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    onActionState?.({ busy, testing });
+  }, [busy, testing, onActionState]);
+
+  useEffect(() => {
+    if (embedded && testNonce > 0) void testConnection();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testNonce]);
 
   async function testConnection() {
     setTestError(null);
@@ -40,7 +64,7 @@ export function CloudAccountForm({
     }
     setTesting(true);
     try {
-      const message = await invoke<string>("test_cloud_account_draft", {
+      const message = await testCloudAccountDraft({
         existingId: isEdit && account ? account.id : null,
         provider,
         accessKeyId,
@@ -49,7 +73,7 @@ export function CloudAccountForm({
       });
       setTestResult(message);
     } catch (err) {
-      setTestError(String(err));
+      setTestError(toErrorMessage(err));
     } finally {
       setTesting(false);
     }
@@ -66,7 +90,7 @@ export function CloudAccountForm({
     try {
       let saved: CloudAccount;
       if (isEdit && account) {
-        saved = await invoke<CloudAccount>("update_cloud_account", {
+        saved = await updateCloudAccount({
           accountRef: account.id,
           name,
           provider,
@@ -75,7 +99,7 @@ export function CloudAccountForm({
           regions: parseRegions(regions),
         });
       } else {
-        saved = await invoke<CloudAccount>("add_cloud_account", {
+        saved = await addCloudAccount({
           name,
           provider,
           accessKeyId,
@@ -85,14 +109,14 @@ export function CloudAccountForm({
       }
       await onSaved(saved);
     } catch (err) {
-      setError(String(err));
+      setError(toErrorMessage(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form onSubmit={submit} className="space-y-2 text-sm">
+    <form id={formId} onSubmit={submit} className="space-y-2 text-sm">
       <input
         className={formInputCls}
         placeholder="账号名称（唯一）"
@@ -147,32 +171,34 @@ export function CloudAccountForm({
         </div>
       )}
       {error && <div className="text-xs text-rose-400 break-all">{error}</div>}
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <button
-          type="button"
-          onClick={testConnection}
-          disabled={testing || busy}
-          className="rounded border border-sky-600 px-3 py-1 text-sky-300 hover:bg-ink-800 disabled:opacity-50"
-        >
-          {testing ? "测试中…" : "测试连接"}
-        </button>
-        <div className="flex gap-2">
+      {!embedded && (
+        <div className="flex items-center justify-between gap-2 pt-1">
           <button
             type="button"
-            onClick={onCancel}
-            className="rounded border border-ink-600 px-3 py-1 text-slate-300 hover:bg-ink-800"
+            onClick={testConnection}
+            disabled={testing || busy}
+            className="rounded border border-sky-600 px-3 py-1 text-sky-300 hover:bg-ink-800 disabled:opacity-50"
           >
-            取消
+            {testing ? "测试中…" : "测试连接"}
           </button>
-          <button
-            type="submit"
-            disabled={busy || testing}
-            className="rounded bg-sky-600 px-3 py-1 text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            {busy ? "保存中…" : "保存"}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded border border-ink-600 px-3 py-1 text-slate-300 hover:bg-ink-800"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={busy || testing}
+              className="rounded bg-sky-600 px-3 py-1 text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {busy ? "保存中…" : "保存"}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </form>
   );
 }

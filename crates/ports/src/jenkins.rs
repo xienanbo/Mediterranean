@@ -18,6 +18,7 @@ pub struct JenkinsConn {
 pub struct JenkinsJobInfo {
     pub name: String,
     pub full_name: String,
+    pub group: String,
     pub url: String,
     pub color: Option<String>,
     pub last_build_number: Option<u32>,
@@ -35,6 +36,16 @@ pub struct JenkinsChange {
     pub commit_id: Option<String>,
     pub author: Option<String>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct JenkinsJobConfigInfo {
+    /// Git SCM repository URL parsed from the job's config.xml.
+    pub scm_url: Option<String>,
+    /// IPv4 addresses referenced by the job's config (e.g. hard-coded deploy
+    /// target hosts in build shell commands). Used as a fallback when a build
+    /// has no `server_ip` parameter.
+    pub deploy_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -69,6 +80,12 @@ pub trait JenkinsApi: Send + Sync {
         job_url: &str,
         number: u32,
     ) -> Result<JenkinsBuildInfo, PortError>;
+    /// Extract Git SCM URL and deployment target IPs from the job's `config.xml`.
+    async fn get_job_config_info(
+        &self,
+        conn: &JenkinsConn,
+        job_url: &str,
+    ) -> Result<JenkinsJobConfigInfo, PortError>;
 }
 
 #[async_trait]

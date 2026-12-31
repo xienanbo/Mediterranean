@@ -373,8 +373,8 @@ export function computeLayout(
 
   // --- Vertical flow geometry ---
   // Top→bottom: 公网入口 → VPC / 子网 / ECS / 公共服务·中间件 → 注册配置中心 → 其他 VPC → 存储与安全
-  const PAD = 24;
-  const SECTION_GAP = 24;
+  const PAD = 12;
+  const SECTION_GAP = 16;
   const SERVER_W = 280;
   const SERVER_H = 190;
   const GRID_COLS = 5;

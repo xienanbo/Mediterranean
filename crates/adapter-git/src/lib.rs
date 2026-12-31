@@ -9,10 +9,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ports::{GitCommit, GitOps, GitStatus, GitSwitchOutcome, GitSyncResult, PortError};
+use ports::{
+    GitCommit, GitHttpAuth, GitOps, GitStatus, GitSwitchOutcome, GitSyncResult, PortError,
+};
 use tokio::process::Command;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(180);
+const CLONE_TIMEOUT: Duration = Duration::from_secs(900);
 
 pub struct SystemGit;
 
@@ -28,18 +31,60 @@ impl SystemGit {
     }
 
     async fn run(path: &Path, args: &[&str]) -> Result<(bool, String, String), PortError> {
+        Self::run_with(Some(path), args, None, GIT_TIMEOUT).await
+    }
+
+    async fn run_with(
+        cwd: Option<&Path>,
+        args: &[&str],
+        auth: Option<&GitHttpAuth>,
+        timeout: Duration,
+    ) -> Result<(bool, String, String), PortError> {
         let mut command = Command::new("git");
+        if let Some(path) = cwd {
+            command.arg("-C").arg(path);
+        }
         command
-            .arg("-C")
-            .arg(path)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C")
+            .env("LC_ALL", "C");
+        if let Some(auth) = auth {
+            // Passed through GIT_CONFIG_* so repo `.git/config` is untouched.
+            let mut entries: Vec<(String, String)> = Vec::new();
+            if !auth.header.is_empty() {
+                entries.push(("http.extraHeader".to_string(), auth.header.clone()));
+            }
+            if let Some((from, to)) = &auth.url_rewrite {
+                // Rewrite e.g. http://host/... -> https://host/... before the
+                // request is made, avoiding the redirect that strips the auth
+                // header.
+                entries.push((format!("url.{to}.insteadOf"), from.clone()));
+            }
+            // Never let a credential helper (e.g. Git Credential Manager on
+            // Windows) pop up an interactive login dialog for unattended
+            // operations; fail fast instead.
+            entries.push(("credential.helper".to_string(), String::new()));
+            command.env("GIT_CONFIG_COUNT", entries.len().to_string());
+            for (index, (key, value)) in entries.iter().enumerate() {
+                command
+                    .env(format!("GIT_CONFIG_KEY_{index}"), key)
+                    .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+            }
+            if !auth.verify_tls {
+                command.env("GIT_SSL_NO_VERIFY", "1");
+            }
+        }
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
+        #[cfg(target_os = "windows")]
+        {
+            // CREATE_NO_WINDOW: never flash a console window for background git.
+            command.creation_flags(0x0800_0000);
+        }
+        let output = tokio::time::timeout(timeout, command.output())
             .await
             .map_err(|_| PortError::Git(format!("git {} timed out", args.join(" "))))?
             .map_err(|e| PortError::Git(format!("failed to run git: {e}")))?;
@@ -92,6 +137,33 @@ impl GitOps for SystemGit {
             )));
         }
         Ok(())
+    }
+
+    async fn clone_repo(
+        &self,
+        url: &str,
+        path: &Path,
+        auth: Option<&GitHttpAuth>,
+    ) -> Result<(), PortError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PortError::Git(format!("create {}: {e}", parent.display())))?;
+        }
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| PortError::Git(format!("invalid clone path: {}", path.display())))?;
+        let (ok, stdout, stderr) =
+            Self::run_with(None, &["clone", url, path_text], auth, CLONE_TIMEOUT).await?;
+        if ok {
+            Ok(())
+        } else {
+            let detail = if stderr.trim().is_empty() {
+                stdout.trim().to_string()
+            } else {
+                stderr.trim().to_string()
+            };
+            Err(PortError::Git(format!("git clone failed: {detail}")))
+        }
     }
 
     async fn status(&self, path: &Path) -> Result<GitStatus, PortError> {
@@ -149,8 +221,19 @@ impl GitOps for SystemGit {
         })
     }
 
-    async fn fetch(&self, path: &Path, remote: &str) -> Result<String, PortError> {
-        let (ok, stdout, stderr) = Self::run(path, &["fetch", "--prune", remote]).await?;
+    async fn fetch(
+        &self,
+        path: &Path,
+        remote: &str,
+        auth: Option<&GitHttpAuth>,
+    ) -> Result<String, PortError> {
+        let (ok, stdout, stderr) = Self::run_with(
+            Some(path),
+            &["fetch", "--prune", remote],
+            auth,
+            GIT_TIMEOUT,
+        )
+        .await?;
         if ok {
             Ok(stdout.trim().to_string())
         } else {
@@ -163,9 +246,14 @@ impl GitOps for SystemGit {
         }
     }
 
-    async fn sync(&self, path: &Path, remote: &str) -> Result<GitSyncResult, PortError> {
+    async fn sync(
+        &self,
+        path: &Path,
+        remote: &str,
+        auth: Option<&GitHttpAuth>,
+    ) -> Result<GitSyncResult, PortError> {
         let before = self.status(path).await?;
-        let fetch_output = self.fetch(path, remote).await?;
+        let fetch_output = self.fetch(path, remote, auth).await?;
         let mut result = GitSyncResult {
             fetch_output,
             branch: before.branch.clone(),
@@ -210,6 +298,89 @@ impl GitOps for SystemGit {
             result.note = format!("fast-forward skipped: {}", stderr.trim());
         }
         Ok(result)
+    }
+
+    async fn default_remote(&self, path: &Path) -> Result<Option<String>, PortError> {
+        let (ok, stdout, _) = Self::run(path, &["remote"]).await?;
+        if !ok {
+            return Ok(None);
+        }
+        Ok(stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string))
+    }
+
+    async fn remote_url(&self, path: &Path, remote: &str) -> Result<Option<String>, PortError> {
+        let (ok, stdout, _) = Self::run(path, &["remote", "get-url", remote]).await?;
+        if !ok {
+            return Ok(None);
+        }
+        let text = stdout.trim();
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(text.to_string()))
+        }
+    }
+
+    async fn switch_to_branch(
+        &self,
+        path: &Path,
+        branch: &str,
+        discard: bool,
+    ) -> Result<GitSwitchOutcome, PortError> {
+        let branch = branch.trim().trim_start_matches("origin/");
+        if branch.is_empty() {
+            return Err(PortError::Git("branch name is required".to_string()));
+        }
+        let status = self.status(path).await?;
+        if status.dirty {
+            if !discard {
+                return Err(PortError::Git(
+                    "working tree has uncommitted changes; commit/stash them or pass --discard (requires explicit approval)"
+                        .to_string(),
+                ));
+            }
+            Self::run_ok(path, &["reset", "--hard", "HEAD"]).await?;
+        }
+        let remote_ref = format!("origin/{branch}");
+        Self::run_ok(
+            path,
+            &["rev-parse", "--verify", &format!("{remote_ref}^{{commit}}")],
+        )
+        .await
+        .map_err(|e| {
+            PortError::Git(format!(
+                "remote branch '{remote_ref}' is not available locally: {e}"
+            ))
+        })?;
+        let (exists, _, _) = Self::run(
+            path,
+            &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+        )
+        .await?;
+        if exists {
+            Self::run_ok(path, &["checkout", branch]).await?;
+            let (ok, _, stderr) = Self::run(path, &["merge", "--ff-only", &remote_ref]).await?;
+            if !ok {
+                return Err(PortError::Git(format!(
+                    "branch '{branch}' cannot fast-forward to {remote_ref}: {}",
+                    stderr.trim()
+                )));
+            }
+        } else {
+            Self::run_ok(path, &["checkout", "-b", branch, "--track", &remote_ref]).await?;
+        }
+        let new_head = Self::head(path)
+            .await
+            .ok_or_else(|| PortError::Git("HEAD is unavailable after checkout".to_string()))?;
+        Ok(GitSwitchOutcome {
+            previous_head: status.head,
+            new_head,
+            branch: Some(branch.to_string()),
+        })
     }
 
     async fn resolve_commit(&self, path: &Path, rev: &str) -> Result<String, PortError> {
@@ -287,6 +458,14 @@ impl GitOps for SystemGit {
             });
         }
         Ok(commits)
+    }
+
+    async fn commit_count(&self, path: &Path) -> Result<u64, PortError> {
+        let (ok, stdout, _) = Self::run(path, &["rev-list", "--count", "--all"]).await?;
+        if !ok {
+            return Ok(0);
+        }
+        Ok(stdout.trim().parse::<u64>().unwrap_or(0))
     }
 }
 
@@ -372,7 +551,7 @@ mod tests {
         assert!(!status.dirty);
 
         // Sync fast-forwards the clean branch.
-        let sync = ops.sync(&local, "origin").await.unwrap();
+        let sync = ops.sync(&local, "origin", None).await.unwrap();
         assert!(sync.fast_forwarded, "{sync:?}");
         assert_eq!(sync.head_after.as_deref(), Some(second.as_str()));
 
@@ -385,7 +564,7 @@ mod tests {
         assert_eq!(status.head.as_deref(), Some(first.as_str()));
 
         // Sync on detached HEAD only fetches and does not move HEAD.
-        let sync = ops.sync(&local, "origin").await.unwrap();
+        let sync = ops.sync(&local, "origin", None).await.unwrap();
         assert!(!sync.fast_forwarded);
         assert_eq!(ops.status(&local).await.unwrap().head.as_deref(), Some(first.as_str()));
 

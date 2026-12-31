@@ -15,9 +15,13 @@ mediterranean-application.workspace = true
 mediterranean-domain.workspace = true
 mediterranean-ports.workspace = true
 mediterranean-bootstrap.workspace = true
+mediterranean-scheduler.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2.6"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -114,10 +114,10 @@ fn host_matches(rule: &PolicyRule, input: &PolicyCheckInput) -> bool {
     })
 }
 
-impl PolicyEngine for TomlPolicy {
-    fn evaluate(&self, input: &PolicyCheckInput) -> PolicyDecision {
+impl TomlPolicy {
+    fn evaluate_depth(&self, input: &PolicyCheckInput, depth: usize) -> PolicyDecision {
         let views = command_views(&input.command);
-        let mut confirm_match: Option<(String, String)> = None;
+        let mut confirm_matches: Vec<(String, String)> = Vec::new();
         for compiled in &self.rules {
             if !host_matches(&compiled.rule, input) {
                 continue;
@@ -133,19 +133,58 @@ impl PolicyEngine for TomlPolicy {
                     };
                 }
                 PolicyEffect::RequireConfirm => {
-                    if confirm_match.is_none() {
-                        confirm_match = Some((
-                            compiled.rule.id.clone(),
-                            compiled.rule.description.clone(),
-                        ));
-                    }
+                    confirm_matches.push((
+                        compiled.rule.id.clone(),
+                        compiled.rule.description.clone(),
+                    ));
                 }
             }
         }
-        match confirm_match {
-            Some((rule_id, reason)) => PolicyDecision::RequireConfirm { rule_id, reason },
-            None => PolicyDecision::Allow,
+        if confirm_matches.is_empty() && has_file_write_redirect(&input.command) {
+            confirm_matches.push((
+                "confirm-write-redirect".to_string(),
+                "重定向写入文件".to_string(),
+            ));
         }
+        if confirm_matches.is_empty() {
+            return PolicyDecision::Allow;
+        }
+        let only_substitution = confirm_matches
+            .iter()
+            .all(|(rule_id, _)| rule_id == "confirm-command-substitution");
+        if !only_substitution {
+            let (rule_id, reason) = confirm_matches.into_iter().next().unwrap();
+            return PolicyDecision::RequireConfirm { rule_id, reason };
+        }
+        let (rule_id, reason) = confirm_matches[0].clone();
+        if depth >= MAX_DEPTH || substitution_in_command_position(&input.command) {
+            return PolicyDecision::RequireConfirm { rule_id, reason };
+        }
+        let inners = collect_command_substitutions(&input.command);
+        if inners.is_empty() {
+            return PolicyDecision::RequireConfirm { rule_id, reason };
+        }
+        for inner in inners {
+            if inner.trim().is_empty() {
+                continue;
+            }
+            let nested = PolicyCheckInput {
+                command: inner,
+                host_name: input.host_name.clone(),
+                host_tags: input.host_tags.clone(),
+            };
+            match self.evaluate_depth(&nested, depth + 1) {
+                PolicyDecision::Allow => {}
+                other => return other,
+            }
+        }
+        PolicyDecision::Allow
+    }
+}
+
+impl PolicyEngine for TomlPolicy {
+    fn evaluate(&self, input: &PolicyCheckInput) -> PolicyDecision {
+        self.evaluate_depth(input, 0)
     }
 
     fn rules(&self) -> Vec<PolicyRule> {
@@ -292,7 +331,7 @@ pub fn builtin_rules() -> Vec<PolicyRule> {
         rule("confirm-firewall", "修改防火墙规则", r"^(iptables|ip6tables|firewall-cmd|ufw|nft)\b", RequireConfirm),
         rule("confirm-crontab", "修改定时任务", r"^crontab\b", RequireConfirm),
         rule("confirm-sed-inplace", "原地修改文件内容", r"^sed\b[^\n]*\s(-[a-zA-Z]*i\b|--in-place\b)", RequireConfirm),
-        rule("confirm-file-mutation", "移动/截断/写入文件", r"^(mv|truncate|tee)\s", RequireConfirm),
+        rule("confirm-file-mutation", "创建/移动/写入文件", r"^(mv|truncate|tee|touch|mkdir|cp|ln|install|patch|rsync|dd)\s", RequireConfirm),
         rule("confirm-pipe-to-shell", "数据通过管道交给 shell 执行", r"\|\s*(sh|bash|zsh|dash|ksh|ash)\b", RequireConfirm),
         rule("confirm-user-mod", "新增或修改用户", r"^(useradd|usermod|adduser)\b", RequireConfirm),
         rule("confirm-arthas", "通过 Arthas 注入/执行诊断命令", r"^java\s+-jar\b[^\n]*arthas", RequireConfirm),
@@ -312,6 +351,113 @@ pub fn builtin_rules() -> Vec<PolicyRule> {
         rule("confirm-tar-hook", "tar 调用外部命令", r"^tar\b[^\n]*(--checkpoint-action|--to-command|--use-compress-program)\b", RequireConfirm),
         rule("confirm-source", "加载执行脚本", r"^(source|\.)\s", RequireConfirm),
     ]
+}
+
+/// Collect the inner command text of `$(...)` and backtick substitutions.
+fn collect_command_substitutions(raw: &str) -> Vec<String> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '$' && i + 1 < chars.len() && chars[i + 1] == '(' {
+            let mut level = 1i32;
+            let mut j = i + 2;
+            while j < chars.len() && level > 0 {
+                if chars[j] == '(' {
+                    level += 1;
+                } else if chars[j] == ')' {
+                    level -= 1;
+                }
+                j += 1;
+            }
+            if level == 0 {
+                let inner: String = chars[i + 2..j - 1].iter().collect();
+                out.push(inner);
+                i = j;
+                continue;
+            }
+        } else if chars[i] == '`' {
+            let mut j = i + 1;
+            while j < chars.len() {
+                if chars[j] == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == '`' {
+                    break;
+                }
+                j += 1;
+            }
+            if j < chars.len() {
+                let inner: String = chars[i + 1..j].iter().collect();
+                out.push(inner);
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// True when a substitution/backtick appears as (or inside) the command word
+/// of any simple command; those must never be auto-allowed.
+fn substitution_in_command_position(raw: &str) -> bool {
+    const BT_MARK: &str = "__MED_BACKTICK__";
+    let marked = raw.replace('`', &format!(" {BT_MARK} "));
+    let normalized = normalize_command(&marked);
+    for segment in split_segments(&normalized) {
+        let mut toks: Vec<String> = segment.split_whitespace().map(str::to_string).collect();
+        for _ in 0..16 {
+            if toks.is_empty() {
+                break;
+            }
+            if is_assignment(&toks[0]) || is_control_keyword(&toks[0]) {
+                toks.remove(0);
+                continue;
+            }
+            if is_leading_redirection(&toks[0]) {
+                let drop_n = if redirection_needs_target(&toks[0]) {
+                    2.min(toks.len())
+                } else {
+                    1
+                };
+                toks.drain(..drop_n);
+                continue;
+            }
+            let cmd = basename(&toks[0]).to_string();
+            if is_wrapper(&cmd) {
+                match strip_wrapper(&cmd, &toks[1..]) {
+                    Some(WrapOutcome::Next(rest))
+                        if !rest.is_empty() && rest.len() < toks.len() =>
+                    {
+                        toks = rest;
+                        continue;
+                    }
+                    Some(WrapOutcome::Inner(_)) => {
+                        // Shell/eval wrappers: be conservative when they contain substitutions.
+                        return raw.contains("$(") || raw.contains('`');
+                    }
+                    _ => {}
+                }
+            }
+            break;
+        }
+        if let Some(first) = toks.first() {
+            if first == "$"
+                || first.starts_with("$(")
+                || first == BT_MARK
+                || first.starts_with(BT_MARK)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 const MAX_DEPTH: usize = 8;
@@ -981,6 +1127,144 @@ fn redirection_needs_target(token: &str) -> bool {
     !trimmed.is_empty() && trimmed.chars().all(|c| c == '<' || c == '>' || c == '&')
 }
 
+/// True when the raw command contains an unquoted output redirection
+/// (`>`, `>>`, `&>`, `&>>`) whose target is not a no-op stream such as
+/// `/dev/null` or an fd duplication (`>&1`, `>&-`).
+fn has_file_write_redirect(raw: &str) -> bool {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                i += 2;
+                continue;
+            }
+            '\'' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            '"' => {
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if chars[i] == '"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            '`' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '`' {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            '>' => {
+                let mut j = i + 1;
+                if j < chars.len() && chars[j] == '>' {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j] == '&' {
+                    let mut k = j + 1;
+                    while k < chars.len() && (chars[k].is_ascii_digit() || chars[k] == '-') {
+                        k += 1;
+                    }
+                    let boundary = k >= chars.len()
+                        || chars[k].is_whitespace()
+                        || matches!(chars[k], ';' | '|' | '&' | ')' | '(');
+                    if k > j + 1 && boundary {
+                        i = k;
+                        continue;
+                    }
+                    // `>&word` (non-numeric word) is equivalent to `&>word`.
+                    j += 1;
+                }
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                let (target, next) = read_redirect_word(&chars, j);
+                let target = target.trim();
+                if !target.is_empty()
+                    && !target.starts_with('(')
+                    && !is_noop_redirect_target(target)
+                {
+                    return true;
+                }
+                i = next.max(i + 1);
+                continue;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+fn read_redirect_word(chars: &[char], start: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut i = start;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+                i += 1;
+                continue;
+            }
+            if q == '"' && c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                i += 1;
+            }
+            '\\' if i + 1 < chars.len() => {
+                out.push(chars[i + 1]);
+                i += 2;
+            }
+            c if c.is_whitespace() || matches!(c, ';' | '|' | '&' | ')' | '(') => break,
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    (out, i)
+}
+
+fn is_noop_redirect_target(target: &str) -> bool {
+    matches!(
+        target,
+        "/dev/null"
+            | "/dev/stdout"
+            | "/dev/stderr"
+            | "/dev/tty"
+            | "/dev/fd/1"
+            | "/dev/fd/2"
+            | "/proc/self/fd/1"
+            | "/proc/self/fd/2"
+    )
+}
+
 fn is_wrapper(cmd: &str) -> bool {
     matches!(
         cmd,
@@ -1439,7 +1723,6 @@ mod tests {
             "python3 -m json.tool /tmp/a.json",
             "curl -s http://x/data.json -o /tmp/a.json",
             "echo {a,b}",
-            "cp file{,.bak} /tmp/",
             "echo ${HOME}",
             "echo $HOME",
             "grep -rn \"a>b\" /var/log",
@@ -1669,6 +1952,42 @@ mod tests {
     }
 
     #[test]
+    fn file_creation_and_write_redirects_require_confirmation() {
+        let policy = TomlPolicy::from_toml("rules = []").unwrap();
+        for cmd in [
+            "touch /tmp/empty.txt && ls -l /tmp/empty.txt",
+            "mkdir -p /tmp/demo",
+            "cp /tmp/a /tmp/b",
+            "ln -s /tmp/a /tmp/b",
+            "install -m 644 /tmp/a /tmp/b",
+            "echo hi > /tmp/a.txt",
+            "echo hi >> /tmp/a.txt",
+            "printf x 1>/tmp/a.txt",
+            "ls &>/tmp/out.log",
+        ] {
+            let decision = policy.evaluate(&input(cmd));
+            assert!(
+                matches!(decision, PolicyDecision::RequireConfirm { .. }),
+                "expected require_confirm for: {cmd} -> {decision:?}"
+            );
+        }
+        for cmd in [
+            "ls -l /tmp 2>/dev/null",
+            "ls /tmp >/dev/null 2>&1",
+            "echo \"a > b\"",
+            "echo 'a >> b'",
+            "cat /etc/hostname | head",
+            "ls /tmp &>/dev/null",
+        ] {
+            let decision = policy.evaluate(&input(cmd));
+            assert!(
+                matches!(decision, PolicyDecision::Allow),
+                "expected allow for: {cmd} -> {decision:?}"
+            );
+        }
+    }
+
+    #[test]
     fn deny_wins_over_confirm() {
         let policy = TomlPolicy::from_toml("rules = []").unwrap();
         // matches both confirm-rm and deny-delete-root
@@ -1731,6 +2050,42 @@ hosts = ["web-1"]
 java -version 2>&1 | head -n 3"#;
         assert_eq!(policy.evaluate(&input(status_cmd)), PolicyDecision::Allow);
         assert_eq!(policy.evaluate(&input("java -jar /opt/app.jar")), PolicyDecision::Allow);
+    }
+
+    #[test]
+    fn read_only_command_substitutions_are_allowed_but_mutating_ones_are_not() {
+        let policy = TomlPolicy::from_toml("rules = []").unwrap();
+        let allowed = [
+            "for p in $(pgrep java); do echo \"PID=$p\"; done",
+            "for p in $(pgrep java); do echo \"PID=$p CWD=$(readlink /proc/$p/cwd 2>/dev/null)\"; done",
+            "echo \"PID=$(pgrep java)\"",
+            "echo `hostname`",
+            "readlink /proc/$(pgrep java)/cwd",
+            "ls $(pwd)",
+        ];
+        for cmd in allowed {
+            let decision = policy.evaluate(&input(cmd));
+            assert_eq!(decision, PolicyDecision::Allow, "expected allow for: {cmd} -> {decision:?}");
+        }
+        let blocked = [
+            "$(echo rm) -rf /",
+            "`echo rm` -rf /",
+            "echo $(rm -rf /)",
+            "echo $(rm -f /tmp/a.log)",
+            "echo $(systemctl restart nginx)",
+            "echo $(sudo ls)",
+            "`pgrep java`",
+            "$(pgrep java)",
+            "echo $(echo rm) | sh",
+            "sudo $(echo ls)",
+        ];
+        for cmd in blocked {
+            let decision = policy.evaluate(&input(cmd));
+            assert!(
+                !matches!(decision, PolicyDecision::Allow),
+                "expected block for: {cmd} -> {decision:?}"
+            );
+        }
     }
 
     #[test]

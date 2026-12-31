@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { useMessageNotifier } from "./MessageCenter";
-import { formatTime, maskAccessKeyId } from "./lib/format";
-import { btnCls, btnGhostCls, inputCls } from "./lib/ui";
 import {
-  ContextMenu,
-  Modal,
-  SidebarPanel,
-  contextMenuPosition,
-  useResizableSidebar,
-} from "./Sidebar";
-import { CloudAccountForm } from "./cloud/CloudAccountForm";
+  getCloudCost,
+  listCloudAccounts,
+  listCloudInstances,
+  listCloudResources,
+} from "./api/cloud";
+import { toErrorMessage } from "./api/errors";
+import { useDataChanged, useResourceChanged } from "./hooks/useDataChanged";
+import { useMessageNotifier } from "./MessageCenter";
+import { formatTime } from "./lib/format";
+import { triggerTask } from "./lib/scheduler";
+import { notifyResourcesChanged } from "./lib/resourceEvents";
+import { btnCls, btnGhostCls, inputCls } from "./lib/ui";
+import CloudFinancePanel from "./cloud/CloudFinancePanel";
 import {
   RESOURCE_GROUPS,
   attachmentsOf,
@@ -29,174 +31,107 @@ import type {
   CloudSyncResult,
 } from "./cloud/model";
 
-export default function CloudView() {
+interface CloudViewProps {
+  accountId: string | null;
+  resourceType: string | null;
+  selectedItemKey: string | null;
+  onSelectItem: (type: string, key: string | null) => void;
+}
+
+export default function CloudView({
+  accountId,
+  resourceType,
+  selectedItemKey,
+  onSelectItem,
+}: CloudViewProps) {
   const [accounts, setAccounts] = useState<CloudAccount[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [instances, setInstances] = useState<CloudInstance[]>([]);
   const [resources, setResources] = useState<CloudResource[]>([]);
   const [cost, setCost] = useState<CloudCostRecord | null>(null);
   const [period, setPeriod] = useState(currentPeriod());
   const [busy, setBusy] = useState(false);
   const notify = useMessageNotifier();
-  const reportError = (title: string, err: unknown) => {
-    const text = String(err);
-    notify({
-      level: "error",
-      title,
-      summary: text.slice(0, 90),
-      content: text,
-      page: "云平台",
-      pageId: "cloud",
-    });
-  };
-
-  const [showAdd, setShowAdd] = useState(false);
-  const [editingAccount, setEditingAccount] = useState<CloudAccount | null>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    account: CloudAccount;
-    x: number;
-    y: number;
-  } | null>(null);
-
-  const [activeTab, setActiveTab] = useState<string>("ecs");
-  const [selectedInstanceKey, setSelectedInstanceKey] = useState<string | null>(null);
-  const [selectedResourceKey, setSelectedResourceKey] = useState<string | null>(null);
-
-  const sidebar = useResizableSidebar("mediterranean.layout.cloudWidth", 288);
-  const selectedAccount = accounts.find((a) => a.id === selectedId) ?? null;
-
-  const loadAccountData = useCallback(async (accountId: string | null) => {
-    const [inst, res] = await Promise.all([
-      invoke<CloudInstance[]>("list_cloud_instances", { accountRef: accountId }),
-      invoke<CloudResource[]>("list_cloud_resources", { accountRef: accountId }),
-    ]);
-    setInstances(inst);
-    setResources(res);
-    setSelectedInstanceKey((current) =>
-      current && inst.some((i) => instanceKey(i) === current) ? current : null,
-    );
-    setSelectedResourceKey((current) =>
-      current && res.some((r) => resourceKey(r) === current) ? current : null,
-    );
-  }, []);
-
-  const loadAccounts = useCallback(async (keepSelection?: string | null) => {
-    const list = await invoke<CloudAccount[]>("list_cloud_accounts");
-    setAccounts(list);
-    setSelectedId((current) => {
-      const target = keepSelection !== undefined ? keepSelection : current;
-      if (target && list.some((a) => a.id === target)) return target;
-      return list.length > 0 ? list[0].id : null;
-    });
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const list = await invoke<CloudAccount[]>("list_cloud_accounts");
-        setAccounts(list);
-        const first = list.length > 0 ? list[0].id : null;
-        setSelectedId(first);
-        await loadAccountData(first);
-      } catch (err) {
-        reportError("云平台加载失败", err);
-      }
-    })();
-  }, [loadAccountData, notify]);
-
-  async function refreshAccounts() {
-    try {
-      const list = await invoke<CloudAccount[]>("list_cloud_accounts");
-      setAccounts(list);
-      let target: string | null;
-      if (selectedId === null) {
-        target = null;
-      } else if (list.some((a) => a.id === selectedId)) {
-        target = selectedId;
-      } else {
-        target = list.length > 0 ? list[0].id : null;
-      }
-      setSelectedId(target);
-      await loadAccountData(target);
-    } catch (err) {
-      reportError("刷新云账号失败", err);
-    }
-  }
-
-  async function selectAccount(id: string | null) {
-    setSelectedId(id);
-    setCost(null);
-    try {
-      await loadAccountData(id);
-    } catch (err) {
-      reportError("加载云账号资产失败", err);
-    }
-  }
-
-  async function testAccount(account: CloudAccount) {
-    setContextMenu(null);
-    setBusy(true);
-    try {
-      const message = await invoke<string>("test_cloud_account", {
-        accountRef: account.id,
-      });
-      notify({
-        level: "success",
-        title: "云账号连接测试通过",
-        summary: `「${account.name}」${message}`,
-        content: `「${account.name}」（${providerLabel(account.provider)}）：${message}`,
-        page: "云平台",
-        pageId: "cloud",
-      });
-    } catch (err) {
-      const text = String(err);
+  const reportError = useCallback(
+    (title: string, err: unknown) => {
+      const text = toErrorMessage(err);
       notify({
         level: "error",
-        title: `「${account.name}」连接测试失败`,
+        title,
         summary: text.slice(0, 90),
         content: text,
         page: "云平台",
         pageId: "cloud",
       });
-    } finally {
-      setBusy(false);
-    }
-  }
+    },
+    [notify],
+  );
 
-  async function removeAccount(account: CloudAccount) {
-    if (
-      !confirm(
-        `确定删除云账号「${account.name}」？其凭据与已同步的实例/资源/费用数据会一并删除。`,
-      )
-    ) {
+  const selectedAccount = accounts.find((a) => a.id === accountId) ?? null;
+
+  const loadAccountData = useCallback(async (id: string | null) => {
+    if (!id) {
+      setInstances([]);
+      setResources([]);
       return;
     }
-    setContextMenu(null);
-    setBusy(true);
-    try {
-      await invoke("remove_cloud_account", { accountRef: account.id });
-      if (editingAccount?.id === account.id) setEditingAccount(null);
-      const list = await invoke<CloudAccount[]>("list_cloud_accounts");
-      setAccounts(list);
-      if (selectedId === account.id) {
-        setCost(null);
-        const next = list.length > 0 ? list[0].id : null;
-        setSelectedId(next);
-        await loadAccountData(next);
-      } else if (selectedId === null) {
-        await loadAccountData(null);
+    const [inst, res] = await Promise.all([
+      listCloudInstances(id),
+      listCloudResources(id),
+    ]);
+    setInstances(inst);
+    setResources(res);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCost(null);
+    (async () => {
+      try {
+        const list = await listCloudAccounts();
+        if (cancelled) return;
+        setAccounts(list);
+        if (accountId && list.some((a) => a.id === accountId)) {
+          await loadAccountData(accountId);
+        } else {
+          setInstances([]);
+          setResources([]);
+        }
+      } catch (err) {
+        if (!cancelled) reportError("云平台加载失败", err);
       }
-      notify({
-        level: "success",
-        title: "云账号已删除",
-        summary: `已移除云账号「${account.name}」及其同步数据`,
-        page: "云平台",
-        pageId: "cloud",
-      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, loadAccountData, reportError]);
+
+  const reloadCached = useCallback(async () => {
+    try {
+      const list = await listCloudAccounts();
+      setAccounts(list);
+      if (accountId && list.some((a) => a.id === accountId)) {
+        await loadAccountData(accountId);
+      }
+    } catch {
+      /* best effort cache reload */
+    }
+  }, [accountId, loadAccountData]);
+
+  // Reload cached rows when the backend cloud.assets task finishes or local
+  // resource CRUD changes.
+  useDataChanged(["cloud.assets"], () => {
+    void reloadCached();
+  });
+  useResourceChanged(() => {
+    void reloadCached();
+  });
+
+  async function refreshAll() {
+    try {
+      await reloadCached();
+      notifyResourcesChanged();
     } catch (err) {
-      reportError("删除云账号失败", err);
-    } finally {
-      setBusy(false);
+      reportError("刷新云账号失败", err);
     }
   }
 
@@ -216,8 +151,8 @@ export default function CloudView() {
     setBusy(true);
     try {
       const periodArg = period.trim() || null;
-      const results = await invoke<CloudSyncResult[]>("sync_cloud", {
-        accountRef: selectedAccount.id,
+      const results = await triggerTask<CloudSyncResult[]>("cloud.assets", {
+        accountId: selectedAccount.id,
         period: periodArg,
       });
       const result = results[0];
@@ -243,6 +178,11 @@ export default function CloudView() {
         });
       }
       await loadAccountData(selectedAccount.id);
+      notifyResourcesChanged();
+      // Refresh the finance dashboard through the backend task as well.
+      void triggerTask("cloud.finance", { accountId: selectedAccount.id }, false).catch(
+        () => {},
+      );
     } catch (err) {
       reportError("云同步失败", err);
     } finally {
@@ -265,11 +205,7 @@ export default function CloudView() {
     }
     setBusy(true);
     try {
-      const record = await invoke<CloudCostRecord>("get_cloud_cost", {
-        accountRef: selectedAccount.id,
-        period: period.trim(),
-        refresh: false,
-      });
+      const record = await getCloudCost(selectedAccount.id, period.trim(), false);
       setCost(record);
     } catch (err) {
       reportError("查询费用失败", err);
@@ -293,17 +229,14 @@ export default function CloudView() {
     return map;
   }, [resources]);
 
-  useEffect(() => {
-    if (activeTab !== "ecs" && !(byType[activeTab]?.length > 0)) {
-      setActiveTab("ecs");
-      setSelectedResourceKey(null);
-    }
-  }, [activeTab, byType]);
-
   const selectedInstance =
-    instances.find((i) => instanceKey(i) === selectedInstanceKey) ?? null;
+    resourceType === "ecs" && selectedItemKey
+      ? instances.find((i) => instanceKey(i) === selectedItemKey) ?? null
+      : null;
   const selectedResource =
-    resources.find((r) => resourceKey(r) === selectedResourceKey) ?? null;
+    resourceType && resourceType !== "ecs" && selectedItemKey
+      ? resources.find((r) => resourceKey(r) === selectedItemKey) ?? null
+      : null;
 
   const selectedDisks = useMemo(() => {
     if (!selectedInstance) return [];
@@ -340,135 +273,44 @@ export default function CloudView() {
     });
   }, [byType, selectedInstance]);
 
-  const activeResources = activeTab === "ecs" ? [] : byType[activeTab] ?? [];
+  const activeResources =
+    resourceType && resourceType !== "ecs" ? byType[resourceType] ?? [] : [];
   const activeResourceLabel =
-    RESOURCE_GROUPS.find((g) => g.type === activeTab)?.label ?? activeTab;
+    RESOURCE_GROUPS.find((g) => g.type === resourceType)?.label ?? resourceType ?? "";
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <SidebarPanel
-        title="云账号"
-        width={sidebar.width}
-        onResizeStart={sidebar.startResize}
-        resizerTitle="拖动调整左侧云账号栏宽度"
-        actions={
-          <>
-            <button
-              onClick={refreshAccounts}
-              className="rounded border border-ink-600 px-2 py-1 text-xs text-slate-300 hover:bg-ink-800"
-              title="重新加载云账号与资产列表"
-            >
-              刷新
-            </button>
-            <button
-              onClick={() => {
-                setEditingAccount(null);
-                setShowAdd(true);
-              }}
-              className="rounded bg-sky-600 px-2 py-1 text-xs text-white hover:bg-sky-500"
-            >
-              + 添加
-            </button>
-          </>
-        }
-      >
-        {accounts.length === 0 && !showAdd && (
-          <div className="px-2 py-6 text-center text-slate-500">
-            还没有云账号，点击「+ 添加」录入阿里云 / 华为云 / 腾讯云账号。
-          </div>
-        )}
-
-        <ul className="space-y-1.5">
-          {accounts.length > 0 && (
-            <li>
-              <button
-                onClick={() => selectAccount(null)}
-                title="跨账号查看全部 ECS 与云资源"
-                className={`w-full rounded border p-2.5 text-left ${
-                  selectedId === null
-                    ? "border-sky-500 bg-ink-800"
-                    : "border-ink-700 bg-ink-900 hover:border-ink-600 hover:bg-ink-800/60"
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-200">全部云账号</span>
-                  <span className="rounded bg-ink-700 px-1.5 py-0.5 text-[10px] text-slate-300">
-                    {accounts.length} 个
-                  </span>
-                </div>
-                <div className="mt-1 text-slate-500">汇总全部账号的 ECS 与云资源</div>
-              </button>
-            </li>
-          )}
-          {accounts.map((account) => {
-            const active = account.id === selectedId;
-            return (
-              <li
-                key={account.id}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setContextMenu({
-                    account,
-                    ...contextMenuPosition(event, 140),
-                  });
-                }}
-                title="右键编辑/测试连接/删除"
-                className={`rounded border p-2.5 ${
-                  active
-                    ? "border-sky-500 bg-ink-800"
-                    : "border-ink-700 bg-ink-900 hover:border-ink-600 hover:bg-ink-800/60"
-                }`}
-              >
-                <button className="w-full text-left" onClick={() => selectAccount(account.id)}>
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-200">{account.name}</span>
-                    <span className="rounded bg-ink-700 px-1.5 py-0.5 text-[10px] text-sky-300">
-                      {providerLabel(account.provider)}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-slate-500">
-                    AK：{maskAccessKeyId(account.access_key_id)}
-                  </div>
-                  <div className="mt-0.5 truncate text-slate-500">
-                    地域：{account.regions.length > 0 ? account.regions.join(", ") : "默认/自动"}
-                  </div>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </SidebarPanel>
-
+    <div className="flex min-h-0 min-w-0 flex-1">
       <main className="flex min-w-0 flex-1 flex-col overflow-y-auto p-4 text-xs">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-base font-medium text-slate-200">云平台</div>
-            <div className="mt-0.5 text-slate-500">
-              {selectedAccount
-                ? `当前账号：${selectedAccount.name}（${providerLabel(selectedAccount.provider)}）`
-                : accounts.length > 0
-                  ? `当前范围：全部云账号（${accounts.length} 个）`
-                  : "未选择账号"}
-              <span className="ml-2 text-slate-600">
-                · ECS、挂载磁盘、EIP、HSS 防护与扩展云资源统一视图
-              </span>
-            </div>
+          <div className="truncate text-sm font-medium text-slate-200">
+            {selectedAccount
+              ? `${providerLabel(selectedAccount.provider)}（${selectedAccount.name}）`
+              : accounts.length === 0
+                ? "云平台"
+                : "未选择云账号"}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              className={`${inputCls} w-28`}
-              value={period}
-              onChange={(e) => setPeriod(e.target.value)}
-              placeholder="YYYY-MM"
-            />
-            <button
-              onClick={queryCost}
-              disabled={busy || !selectedAccount}
-              title={selectedAccount ? undefined : "请先在左侧选择具体云账号"}
-              className={btnGhostCls}
-            >
-              查询费用
+            <button onClick={refreshAll} disabled={busy} className={btnGhostCls}>
+              刷新
             </button>
+            {resourceType && (
+              <>
+                <input
+                  className={`${inputCls} w-28`}
+                  value={period}
+                  onChange={(e) => setPeriod(e.target.value)}
+                  placeholder="YYYY-MM"
+                />
+                <button
+                  onClick={queryCost}
+                  disabled={busy || !selectedAccount}
+                  title={selectedAccount ? undefined : "请先在左侧选择具体云账号"}
+                  className={btnGhostCls}
+                >
+                  查询费用
+                </button>
+              </>
+            )}
             <button
               onClick={syncSelected}
               disabled={busy || !selectedAccount}
@@ -480,7 +322,7 @@ export default function CloudView() {
           </div>
         </div>
 
-        {cost && (
+        {resourceType && cost && (
           <div className="mb-4 rounded border border-ink-700 bg-ink-900 p-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="font-medium text-slate-300">
@@ -519,46 +361,22 @@ export default function CloudView() {
           </div>
         )}
 
-        <div className="mb-3 flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab("ecs");
-              setSelectedResourceKey(null);
-            }}
-            className={`rounded border px-2 py-1 text-[11px] transition-colors ${
-              activeTab === "ecs"
-                ? "border-sky-500 bg-sky-950/40 text-sky-300"
-                : "border-ink-700 bg-ink-900 text-slate-400 hover:border-ink-600 hover:text-slate-200"
-            }`}
-          >
-            ECS {instances.length}
-          </button>
-          {RESOURCE_GROUPS.map((g) => {
-            const count = byType[g.type]?.length ?? 0;
-            if (count === 0) return null;
-            const active = activeTab === g.type;
-            return (
-              <button
-                key={g.type}
-                type="button"
-                onClick={() => {
-                  setActiveTab(g.type);
-                  setSelectedInstanceKey(null);
-                }}
-                className={`rounded border px-2 py-1 text-[11px] transition-colors ${
-                  active
-                    ? "border-sky-500 bg-sky-950/40 text-sky-300"
-                    : "border-ink-700 bg-ink-900 text-slate-400 hover:border-ink-600 hover:text-slate-200"
-                }`}
-              >
-                {g.label} {count}
-              </button>
-            );
-          })}
-        </div>
-
-        {activeTab === "ecs" ? (
+        {!resourceType ? (
+          accounts.length === 0 ? (
+            <div className="rounded border border-ink-700 bg-ink-900 px-4 py-8 text-center text-slate-500">
+              暂无云账号，点击左侧顶部「添加资源」添加。
+            </div>
+          ) : !selectedAccount ? (
+            <div className="rounded border border-ink-700 bg-ink-900 px-4 py-8 text-center text-slate-500">
+              请在左侧选择云账号查看费用看板。
+            </div>
+          ) : (
+            <CloudFinancePanel
+              key={selectedAccount.id}
+              account={selectedAccount}
+            />
+          )
+        ) : resourceType === "ecs" ? (
           <>
             <div className="mb-2 flex items-center justify-between">
               <span className="font-medium text-slate-300">
@@ -566,7 +384,7 @@ export default function CloudView() {
               </span>
               <button
                 onClick={() =>
-                  loadAccountData(selectedId).catch((e) => reportError("刷新资产列表失败", e))
+                  loadAccountData(accountId).catch((e) => reportError("刷新资产列表失败", e))
                 }
                 className={btnGhostCls}
               >
@@ -599,7 +417,7 @@ export default function CloudView() {
                   )}
                   {instances.map((inst) => {
                     const key = instanceKey(inst);
-                    const active = key === selectedInstanceKey;
+                    const active = key === selectedItemKey;
                     const disks = (byType.evs ?? []).filter((r) =>
                       attachmentsOf(r.data).some(
                         (a) => a.server_id === inst.instance_id,
@@ -621,7 +439,7 @@ export default function CloudView() {
                     return (
                       <tr
                         key={key}
-                        onClick={() => setSelectedInstanceKey(active ? null : key)}
+                        onClick={() => onSelectItem("ecs", active ? null : key)}
                         className={`cursor-pointer border-t border-ink-800 hover:bg-ink-800/60 ${
                           active ? "bg-sky-950/40" : ""
                         }`}
@@ -680,7 +498,7 @@ export default function CloudView() {
               </span>
               <button
                 onClick={() =>
-                  loadAccountData(selectedId).catch((e) => reportError("刷新资产列表失败", e))
+                  loadAccountData(accountId).catch((e) => reportError("刷新资产列表失败", e))
                 }
                 className={btnGhostCls}
               >
@@ -710,11 +528,11 @@ export default function CloudView() {
                   )}
                   {activeResources.map((r) => {
                     const key = resourceKey(r);
-                    const active = key === selectedResourceKey;
+                    const active = key === selectedItemKey;
                     return (
                       <tr
                         key={key}
-                        onClick={() => setSelectedResourceKey(active ? null : key)}
+                        onClick={() => onSelectItem(resourceType || "ecs", active ? null : key)}
                         className={`cursor-pointer border-t border-ink-800 hover:bg-ink-800/60 ${
                           active ? "bg-sky-950/40" : ""
                         }`}
@@ -744,12 +562,12 @@ export default function CloudView() {
         )}
       </main>
 
-      {activeTab === "ecs" && selectedInstance && (
+      {resourceType === "ecs" && selectedInstance && (
         <aside className="w-[26rem] shrink-0 overflow-y-auto border-l border-ink-700 bg-ink-900 p-3 text-xs">
           <div className="mb-2 flex items-center justify-between">
             <span className="font-medium text-slate-200">{selectedInstance.name}</span>
             <button
-              onClick={() => setSelectedInstanceKey(null)}
+              onClick={() => onSelectItem("ecs", null)}
               className="text-slate-400 hover:text-slate-200"
             >
               关闭
@@ -854,14 +672,14 @@ export default function CloudView() {
         </aside>
       )}
 
-      {activeTab !== "ecs" && selectedResource && (
+      {resourceType && resourceType !== "ecs" && selectedResource && (
         <aside className="w-[26rem] shrink-0 overflow-y-auto border-l border-ink-700 bg-ink-900 p-3 text-xs">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="truncate font-medium text-slate-200">
               {selectedResource.name || selectedResource.resource_id}
             </span>
             <button
-              onClick={() => setSelectedResourceKey(null)}
+              onClick={() => onSelectItem(resourceType, null)}
               className="shrink-0 text-slate-400 hover:text-slate-200"
             >
               关闭
@@ -902,83 +720,6 @@ export default function CloudView() {
         </aside>
       )}
 
-      {showAdd && (
-        <Modal
-          title="添加云账号"
-          widthClass="max-w-md"
-          onClose={() => setShowAdd(false)}
-        >
-          <CloudAccountForm
-            mode="add"
-            onSaved={async (account) => {
-              setShowAdd(false);
-              notify({
-                level: "success",
-                title: "已添加云账号",
-                summary: `「${account.name}」（${providerLabel(account.provider)}）`,
-                page: "云平台",
-                pageId: "cloud",
-              });
-              await loadAccounts(account.id);
-              await loadAccountData(account.id);
-            }}
-            onCancel={() => setShowAdd(false)}
-          />
-        </Modal>
-      )}
-      {editingAccount && (
-        <Modal
-          title={`编辑云账号：${editingAccount.name}`}
-          widthClass="max-w-md"
-          onClose={() => setEditingAccount(null)}
-        >
-          <CloudAccountForm
-            key={editingAccount.id}
-            mode="edit"
-            account={editingAccount}
-            onSaved={async (updated) => {
-              setEditingAccount(null);
-              notify({
-                level: "success",
-                title: "已更新云账号",
-                summary: `「${updated.name}」（${providerLabel(updated.provider)}）`,
-                page: "云平台",
-                pageId: "cloud",
-              });
-              await loadAccounts(updated.id);
-              await loadAccountData(updated.id);
-            }}
-            onCancel={() => setEditingAccount(null)}
-          />
-        </Modal>
-      )}
-
-      {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          onClose={() => setContextMenu(null)}
-          items={[
-            {
-              label: "编辑账号",
-              onClick: () => {
-                setShowAdd(false);
-                setEditingAccount(contextMenu.account);
-              },
-            },
-            {
-              label: "测试连接",
-              onClick: () => testAccount(contextMenu.account),
-            },
-            {
-              label: "移除账号",
-              danger: true,
-              separatorBefore: true,
-              onClick: () => removeAccount(contextMenu.account),
-            },
-          ]}
-        />
-      )}
     </div>
   );
 }

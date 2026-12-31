@@ -20,6 +20,16 @@ pub struct NewJenkinsServer {
     pub verify_tls: bool,
 }
 
+pub struct UpdateJenkinsServer {
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    /// `None` or empty keeps the stored API token.
+    pub token: Option<String>,
+    /// Verify TLS certificates. Set to false only for self-signed Jenkins.
+    pub verify_tls: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct JenkinsSyncServerResult {
     pub server_id: String,
@@ -106,6 +116,51 @@ impl App {
         Ok(server)
     }
 
+    pub async fn update_jenkins_server(
+        &self,
+        reference: &str,
+        input: UpdateJenkinsServer,
+    ) -> Result<JenkinsServer, AppError> {
+        let existing = self.resolve_jenkins_server(reference).await?;
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AppError::InvalidInput("jenkins server name is required".into()));
+        }
+        let username = input.username.trim().to_string();
+        if username.is_empty() {
+            return Err(AppError::InvalidInput("jenkins username is required".into()));
+        }
+        let url = normalize_url(&input.url)?;
+        let servers = self.jenkins_store.list_jenkins_servers().await?;
+        if servers
+            .iter()
+            .any(|s| s.id != existing.id && s.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(AppError::InvalidInput(format!(
+                "jenkins server '{name}' already exists"
+            )));
+        }
+        if let Some(token) = input
+            .token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+        {
+            self.vault
+                .set(&jenkins_token_ref(&existing.id), &token)
+                .await?;
+        }
+        let updated = JenkinsServer {
+            id: existing.id,
+            name,
+            url,
+            username,
+            verify_tls: input.verify_tls,
+            created_at: existing.created_at,
+        };
+        self.jenkins_store.save_jenkins_server(&updated).await?;
+        Ok(updated)
+    }
+
     pub async fn list_jenkins_servers(&self) -> Result<Vec<JenkinsServer>, AppError> {
         Ok(self.jenkins_store.list_jenkins_servers().await?)
     }
@@ -126,7 +181,7 @@ impl App {
         Ok(server)
     }
 
-    async fn jenkins_conn(&self, server: &JenkinsServer) -> Result<JenkinsConn, AppError> {
+    pub(crate) async fn jenkins_conn(&self, server: &JenkinsServer) -> Result<JenkinsConn, AppError> {
         let token = self
             .vault
             .get(&jenkins_token_ref(&server.id))
@@ -192,6 +247,7 @@ impl App {
                         server_id: server.id.clone(),
                         name: info.name,
                         full_name: info.full_name,
+                        group: info.group,
                         url: info.url,
                         color: info.color,
                         service,

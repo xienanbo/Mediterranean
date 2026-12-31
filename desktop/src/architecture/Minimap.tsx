@@ -20,11 +20,15 @@ export const ArchitectureMinimap = memo(function ArchitectureMinimap({
   layout,
   placedNodes,
   zoom,
+  zoomPercent,
   scrollRef,
 }: {
   layout: LayoutResult;
   placedNodes: MinimapNode[];
+  /** Raw effective scale used for geometry/scroll math. */
   zoom: number;
+  /** Relative zoom shown to the user (1 = fit-width baseline = 100%). */
+  zoomPercent: number;
   scrollRef: React.MutableRefObject<HTMLDivElement | null>;
 }) {
   const MINIMAP_W = 240;
@@ -43,20 +47,14 @@ export const ArchitectureMinimap = memo(function ArchitectureMinimap({
     setCollapsed((value) => {
       const next = !value;
       try {
-        window.localStorage.setItem(
-          "mediterranean.arch.minimapCollapsed",
-          next ? "1" : "0",
-        );
+        window.localStorage.setItem("mediterranean.arch.minimapCollapsed", next ? "1" : "0");
       } catch {
         /* ignore storage errors */
       }
       return next;
     });
   }
-  const mmScale = Math.min(
-    (MINIMAP_W - 8) / layout.width,
-    (MINIMAP_H - 8) / layout.height,
-  );
+  const mmScale = Math.min((MINIMAP_W - 8) / layout.width, (MINIMAP_H - 8) / layout.height);
   const mmOffX = (MINIMAP_W - layout.width * mmScale) / 2;
   const mmOffY = (MINIMAP_H - layout.height * mmScale) / 2;
 
@@ -201,7 +199,7 @@ export const ArchitectureMinimap = memo(function ArchitectureMinimap({
           <span>概览</span>
           <span>{collapsed ? "▸" : "▾"}</span>
         </button>
-        <span className="font-mono">{Math.round(zoom * 100)}%</span>
+        <span className="font-mono">{Math.round(zoomPercent * 100)}%</span>
       </div>
       {!collapsed && (
         <div

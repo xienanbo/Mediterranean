@@ -85,13 +85,19 @@ export function SidebarPanel({
   title,
   width,
   actions,
+  header,
+  scroll = true,
+  contentClassName = "",
   onResizeStart,
   resizerTitle = "拖动调整左侧栏宽度",
   children,
 }: {
-  title: string;
+  title?: string;
   width: number;
   actions?: React.ReactNode;
+  header?: React.ReactNode;
+  scroll?: boolean;
+  contentClassName?: string;
   onResizeStart: (event: React.MouseEvent) => void;
   resizerTitle?: string;
   children: React.ReactNode;
@@ -102,13 +108,25 @@ export function SidebarPanel({
         className="flex shrink-0 flex-col border-r border-ink-700 bg-ink-900"
         style={{ width }}
       >
-        <div className="flex items-center justify-between px-3 py-2 text-sm">
-          <span className="font-medium text-slate-300">{title}</span>
-          <div className="flex items-center gap-1.5">{actions}</div>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs">
-          {children}
-        </div>
+        {header ?? (
+          <div className="flex items-center justify-between px-3 py-2 text-sm">
+            <span className="font-medium text-slate-300">{title}</span>
+            <div className="flex items-center gap-1.5">{actions}</div>
+          </div>
+        )}
+        {scroll ? (
+          <div
+            className={`min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs ${contentClassName}`}
+          >
+            {children}
+          </div>
+        ) : (
+          <div
+            className={`flex min-h-0 flex-1 flex-col text-xs ${contentClassName}`}
+          >
+            {children}
+          </div>
+        )}
       </aside>
       <div
         role="separator"

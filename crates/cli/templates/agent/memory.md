@@ -1,6 +1,6 @@
 # Mediterranean 使用记忆（自动生成，勿手改）
 
 - CLI 命令：`mediterranean`（CLI v{{CLI_VERSION}}）。
-- 实时事实（主机、资源数量、待审批请求、数据目录、版本）一律运行 `mediterranean --json context` 获取，不要记在这里，避免过期。
-- 操作说明：`mediterranean guide <topic>`；完整命令：`mediterranean manifest`。
-- 技能/规则生成版本：{{DOC_VERSION}}；过期检查：`mediterranean --json agent check`。
+- 直接执行：`mediterranean exec <主机> '<linux 命令>'`；批量目标可用逗号、通配符或 `all`。
+- 主机列表过期或主机不存在时：运行 `mediterranean hosts`（每行一个主机名）。
+- 详细说明：`mediterranean manifest`、`mediterranean guide <topic>`；技能/规则生成版本：{{DOC_VERSION}}。

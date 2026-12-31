@@ -153,6 +153,7 @@ impl App {
                             target: target.to_string(),
                             command: command.to_string(),
                             approval_id: Some(approval.id),
+                            hosts: Vec::new(),
                         })
                     }
                 }

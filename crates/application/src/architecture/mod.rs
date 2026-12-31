@@ -6,11 +6,20 @@ use crate::{App, AppError};
 mod config_edges;
 mod graph;
 mod runtime;
+mod snapshot;
 
 use config_edges::{attach_config_reference_edges, resolve_config_hostnames};
 use graph::build_topology_graph;
 
 impl App {
+    /// Latest runtime snapshot collected by the background scheduler, if any.
+    pub fn cached_architecture_runtime(&self) -> Option<domain::ArchitectureRuntime> {
+        self.architecture_runtime_cache
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
     /// Build the unified architecture graph (cloud resources + hosts + registry services).
     pub async fn get_architecture_graph(&self) -> Result<TopologyGraph, AppError> {
         let accounts = self.cloud_store.list_accounts().await?;

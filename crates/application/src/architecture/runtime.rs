@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -277,8 +278,8 @@ impl App {
     /// Collect current runtime metrics and live traffic for the architecture
     /// view. Cloud metrics come from provider monitor APIs; instance↔instance
     /// and instance↔middleware traffic comes from SSH TCP socket sampling on
-    /// configured hosts.
-    pub async fn get_architecture_runtime(&self) -> Result<ArchitectureRuntime, AppError> {
+    /// configured hosts (bounded concurrency). The snapshot is cached in memory.
+    pub async fn get_architecture_runtime(self: Arc<Self>) -> Result<ArchitectureRuntime, AppError> {
         let graph = self.get_architecture_graph().await?;
         let cloud_instances = self.cloud_store.list_instances(None).await?;
         let cloud_resources = self.cloud_store.list_resources(None).await?;
@@ -372,9 +373,9 @@ impl App {
 
         let mut host_sockets: Vec<(String, Vec<HostSocketSample>)> = Vec::new();
         let mut sampled_source_nodes: BTreeSet<String> = BTreeSet::new();
-        let script = crate::modules::runtime_snapshot_script();
+        let script = super::snapshot::SCRIPT;
+        let mut sample_hosts: Vec<Host> = Vec::new();
         for host in &hosts {
-            let host_node_id = format!("host:{}", host.id);
             let decision = self.check_policy(&PolicyCheckInput {
                 command: script.to_string(),
                 host_name: Some(host.name.clone()),
@@ -384,11 +385,42 @@ impl App {
                 warnings.push(format!("主机 {} 运行时快照被策略限制，已跳过", host.name));
                 continue;
             }
-            let result = tokio::time::timeout(
-                Duration::from_secs(10),
-                self.run_module_with_session(&host.id, None, "runtime-snapshot", serde_json::json!({})),
-            )
-            .await;
+            sample_hosts.push(host.clone());
+        }
+        const MAX_HOST_SAMPLES: usize = 6;
+        let mut sample_set = tokio::task::JoinSet::new();
+        let mut pending_hosts = sample_hosts.into_iter();
+        let mut host_results: Vec<(
+            Host,
+            Result<Result<Value, AppError>, tokio::time::error::Elapsed>,
+        )> = Vec::new();
+        loop {
+            while sample_set.len() < MAX_HOST_SAMPLES {
+                let Some(host) = pending_hosts.next() else {
+                    break;
+                };
+                let app = self.clone();
+                let host_id = host.id.clone();
+                sample_set.spawn(async move {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        super::snapshot::collect(app.as_ref(), &host_id),
+                    )
+                    .await;
+                    (host, result)
+                });
+            }
+            match sample_set.join_next().await {
+                Some(Ok((host, result))) => host_results.push((host, result)),
+                Some(Err(err)) => {
+                    warnings.push(format!("主机运行时采样任务异常：{err}"));
+                }
+                None => break,
+            }
+        }
+        host_results.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        for (host, result) in host_results {
+            let host_node_id = format!("host:{}", host.id);
             match result {
                 Ok(Ok(value)) => {
                     let memory = &value["memory"];
@@ -518,11 +550,15 @@ impl App {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        Ok(ArchitectureRuntime {
+        let runtime = ArchitectureRuntime {
             metrics,
             traffic,
             collected_at: now,
             warnings,
-        })
+        };
+        if let Ok(mut cache) = self.architecture_runtime_cache.write() {
+            *cache = Some(runtime.clone());
+        }
+        Ok(runtime)
     }
 }

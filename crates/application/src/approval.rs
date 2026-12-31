@@ -14,7 +14,7 @@ use ports::NewActivity;
 use crate::{App, AppError};
 
 /// How long a pending approval stays valid.
-pub const APPROVAL_TTL_SECONDS: i64 = 300;
+pub const APPROVAL_TTL_SECONDS: i64 = 1800;
 const MAX_APPROVAL_PAGE: u32 = 200;
 const MAX_ACTIVITY_PAGE: u32 = 500;
 const MAX_COMMAND_CHARS: usize = 1000;
@@ -52,6 +52,19 @@ impl App {
         reason: &str,
     ) -> Result<ApprovalRequest, AppError> {
         let now = now_ms();
+        // Reuse an identical, still-pending request instead of flooding the
+        // human approval queue when callers retry the same command.
+        if let Ok(pending) = self.approval_store.list_approvals(true, MAX_APPROVAL_PAGE).await {
+            if let Some(existing) = pending.into_iter().find(|item| {
+                item.kind == kind
+                    && item.target == target
+                    && item.command == command
+                    && item.rule_id == rule_id
+                    && item.expires_at > now
+            }) {
+                return Ok(existing);
+            }
+        }
         let request = ApprovalRequest {
             id: uuid::Uuid::new_v4().to_string(),
             kind: kind.to_string(),

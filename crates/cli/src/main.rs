@@ -3,13 +3,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use application::{AppError, ExecOptions};
+use application::{AppError, BatchExecOutcome, ExecOptions};
 use async_trait::async_trait;
 use clap::{Args, Parser, Subcommand};
-use domain::{PolicyCheckInput, PolicyDecision};
+use domain::{Host, PolicyCheckInput, PolicyDecision};
 use ports::{ConfirmOutcome, ConfirmRequest, Confirmer, HostKeyApprover, PortError};
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 mod agent;
 mod guide;
@@ -20,6 +19,8 @@ const EXIT_ERROR: i32 = 1;
 const EXIT_INVALID_INPUT: i32 = 2;
 const EXIT_NEEDS_CONFIRMATION: i32 = 3;
 const EXIT_POLICY_DENIED: i32 = 4;
+/// SSH-style exit code for native-mode transport/local connection failures.
+const EXIT_CONNECTION: i32 = 255;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -28,9 +29,6 @@ const EXIT_POLICY_DENIED: i32 = 4;
     about = "Mediterranean: AI-callable cross-platform ops workbench"
 )]
 struct Cli {
-    /// Output machine-readable JSON
-    #[arg(long, global = true)]
-    json: bool,
     /// Data directory (defaults to the OS application data directory)
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
@@ -45,7 +43,9 @@ enum Commands {
         #[command(subcommand)]
         command: HostCmd,
     },
-    /// Execute a command on a host (goes through the policy gate)
+    /// List configured host names, one per line
+    Hosts,
+    /// Execute a Linux command on one or more hosts (goes through the policy gate)
     Exec(ExecArgs),
     /// Inspect the command safety policy
     Policy {
@@ -61,11 +61,6 @@ enum Commands {
     KnownHosts {
         #[command(subcommand)]
         command: KnownHostsCmd,
-    },
-    /// Run built-in shell program modules (system overview, log view, files, arthas)
-    Module {
-        #[command(subcommand)]
-        command: ModuleCmd,
     },
     /// Manage cloud accounts, sync instances/costs and inspect host links (aliyun/huawei/tencent)
     Cloud {
@@ -146,7 +141,7 @@ struct AgentInstallArgs {
     /// Install directory (defaults to %LOCALAPPDATA%\Mediterranean\bin on Windows)
     #[arg(long, value_name = "DIR")]
     install_dir: Option<PathBuf>,
-    /// Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)
+    /// Target agent(s): claude | cursor | codex | generic (comma list or all; omit to auto-detect all existing clients)
     #[arg(long)]
     target: Option<String>,
     /// Scope: user (home directory) | project (current directory)
@@ -165,7 +160,7 @@ struct AgentInstallArgs {
 
 #[derive(Args, Debug)]
 struct AgentSetupArgs {
-    /// Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)
+    /// Target agent(s): claude | cursor | codex | generic (comma list or all; omit to auto-detect all existing clients)
     #[arg(long)]
     target: Option<String>,
     /// Scope: user (home directory) | project (current directory)
@@ -181,7 +176,7 @@ struct AgentSetupArgs {
 
 #[derive(Args, Debug)]
 struct AgentCheckArgs {
-    /// Expected target agent (optional; defaults to the installed state's target)
+    /// Expected target agent(s) (optional; comma list; defaults to detected clients / installed state)
     #[arg(long)]
     target: Option<String>,
     /// Scope: user | project
@@ -259,29 +254,6 @@ enum KnownHostsCmd {
         /// SSH port
         #[arg(long, default_value_t = 22)]
         port: u16,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum ModuleCmd {
-    /// List built-in modules with their parameters (self-describing)
-    List,
-    /// Run a module on a host (goes through the policy gate)
-    Run {
-        /// Module name: system-overview | log-view | files | arthas | runtime-snapshot
-        name: String,
-        /// Host id or name
-        #[arg(long)]
-        host: String,
-        /// JSON object with module parameters
-        #[arg(long, default_value = "{}")]
-        params: String,
-        /// Approval id obtained after a human approved a prior confirmation_required
-        #[arg(long, value_name = "ID")]
-        approval: Option<String>,
-        /// Timeout per remote command in seconds (default 120; 0 = no limit)
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
     },
 }
 
@@ -654,6 +626,10 @@ enum GitCmd {
         /// Approval id returned by a previous confirmation_required result
         #[arg(long, value_name = "ID")]
         approval: Option<String>,
+        /// When confirmation is required, wait up to N seconds for a human decision
+        /// in the desktop app; omit or 0 to fail immediately with exit code 3
+        #[arg(long, value_name = "SECONDS")]
+        wait_approval: Option<u64>,
     },
 }
 
@@ -883,21 +859,32 @@ struct HostTestArgs {
 
 #[derive(Args, Debug)]
 struct ExecArgs {
-    /// Host id or name
+    /// Host name/ID, comma-separated hosts, glob pattern (e.g. 'prod-*'), or 'all'
+    #[arg(value_name = "TARGET")]
+    target: Option<String>,
+    /// Linux command to execute (quote shell pipelines as one argument)
+    #[arg(value_name = "COMMAND")]
+    command: Option<String>,
+    /// Host id or name (legacy flag form)
     #[arg(long)]
-    host: String,
-    /// Command to execute
+    host: Option<String>,
+    /// Command to execute (legacy flag form)
     #[arg(long)]
-    cmd: String,
+    cmd: Option<String>,
     /// Approval id from a prior `confirmation_required` after a human approved it
     #[arg(long, value_name = "ID")]
     approval: Option<String>,
+    /// When confirmation is required, wait up to N seconds for a human decision
+    /// in the desktop app and execute automatically once approved. Omit or 0
+    /// to return immediately with exit code 3 (async retry with --approval).
+    #[arg(long, value_name = "SECONDS")]
+    wait_approval: Option<u64>,
     /// Remote command timeout in seconds (default 120; 0 = no limit)
     #[arg(long, default_value_t = 120)]
     timeout: u64,
-    /// Truncate stdout/stderr in --json output beyond this many bytes (default 262144; 0 = no limit)
-    #[arg(long, default_value_t = 262144)]
-    max_output_bytes: usize,
+    /// Run under `bash -o pipefail` so pipeline failures propagate (requires bash on the host)
+    #[arg(long)]
+    pipefail: bool,
     /// Evaluate policy and print the decision without executing
     #[arg(long)]
     dry_run: bool,
@@ -949,8 +936,10 @@ struct CliFailure {
     exit: i32,
     message: String,
     hint: Option<String>,
-    retryable: bool,
-    details: Option<Value>,
+    /// Plain/native stderr text overriding the default `error[...]` format.
+    native_text: Option<String>,
+    /// Exit without printing anything (remote command already wrote its output).
+    silent: bool,
 }
 
 impl CliFailure {
@@ -960,8 +949,19 @@ impl CliFailure {
             exit,
             message: message.into(),
             hint: None,
-            retryable: false,
-            details: None,
+            native_text: None,
+            silent: false,
+        }
+    }
+
+    fn silent_exit(exit: i32) -> Self {
+        Self {
+            code: "",
+            exit,
+            message: String::new(),
+            hint: None,
+            native_text: None,
+            silent: true,
         }
     }
 
@@ -970,15 +970,6 @@ impl CliFailure {
         self
     }
 
-    fn with_retryable(mut self, retryable: bool) -> Self {
-        self.retryable = retryable;
-        self
-    }
-
-    fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
-        self
-    }
 }
 
 impl From<AppError> for CliFailure {
@@ -990,42 +981,34 @@ impl From<AppError> for CliFailure {
                     .with_hint(format!(
                         "命令被策略规则 {rule_id} 拒绝：{reason}。如实告知用户，禁止改写命令、拆分命令或换写法绕过策略。"
                     ))
-                    .with_details(json!({ "rule_id": rule_id, "reason": reason }))
+            }
+            AppError::PolicyDeniedOnHost { host, rule_id, reason } => {
+                let message = format!("denied by policy on {host} ({rule_id}): {reason}");
+                Self::new("policy_denied", EXIT_POLICY_DENIED, message)
+                    .with_hint(format!(
+                        "主机 {host} 上的命令被策略规则 {rule_id} 拒绝：{reason}。如实告知用户，禁止改写命令、拆分命令或换写法绕过策略。"
+                    ))
             }
             AppError::ConfirmationRequired {
                 rule_id,
                 reason,
-                target,
-                command,
                 approval_id,
+                ..
             } => {
                 let id_text = approval_id
                     .clone()
                     .unwrap_or_else(|| "<approval-id>".to_string());
                 let message = format!("confirmation required ({rule_id}): {reason}");
                 let hint = format!(
-                    "此操作需要人工确认。把 error.details 原样告诉用户：请用户在 Mediterranean 桌面端确认，或在交互终端执行 `mediterranean approval approve {id_text}`；批准后用同一条命令加 `--approval {id_text}` 重试。不要改写命令、不要重试原命令、不要尝试绕过审批。"
+                    "此操作需要人工确认。把终端输出中的主机、命令与 approval_id 交给用户：请用户在 Mediterranean 桌面端确认，或在交互终端执行 `mediterranean approval approve {id_text}`；批准后用同一条命令加 `--approval {id_text}` 重试。不要改写命令、不要重试原命令、不要尝试绕过审批。"
                 );
-                let mut details = json!({
-                    "target": target,
-                    "host": target,
-                    "command": command,
-                    "rule_id": rule_id,
-                    "reason": reason,
-                    "expires_in_seconds": application::APPROVAL_TTL_SECONDS,
-                });
-                if let Some(id) = approval_id {
-                    details["approval_id"] = json!(id);
-                }
                 Self::new("confirmation_required", EXIT_NEEDS_CONFIRMATION, message)
                     .with_hint(hint)
-                    .with_details(details)
             }
             AppError::ConfirmationDenied { rule_id, reason } => {
                 let message = format!("confirmation denied ({rule_id}): {reason}");
                 Self::new("confirmation_denied", EXIT_NEEDS_CONFIRMATION, message)
                     .with_hint("用户已拒绝该操作；不要重试或改写命令，向用户确认下一步。")
-                    .with_details(json!({ "rule_id": rule_id, "reason": reason }))
             }
             AppError::ApprovalInvalid(message) => Self::new(
                 "approval_invalid",
@@ -1033,15 +1016,14 @@ impl From<AppError> for CliFailure {
                 format!("approval is invalid: {message}"),
             )
             .with_hint(
-                "审批无效：可能已过期（5 分钟）、已被使用，或与主机/命令/规则不匹配。请重新执行原命令获取新的 approval_id 并请用户批准。",
+                "审批无效：可能已过期（30 分钟）、已被使用，或与主机/命令/规则不匹配。请重新执行原命令获取新的 approval_id 并请用户批准。",
             ),
             AppError::Timeout(message) => Self::new(
                 "timeout",
                 EXIT_ERROR,
                 format!("command timed out: {message}"),
             )
-            .with_hint("远程命令超时；可用 --timeout <秒> 调大（0 表示不限制），或改用更快/分页的查询。")
-            .with_retryable(true),
+            .with_hint("远程命令超时；可用 --timeout <秒> 调大（0 表示不限制），或改用更快/分页的查询。"),
             AppError::InvalidInput(message) => Self::new(
                 "invalid_input",
                 EXIT_INVALID_INPUT,
@@ -1049,7 +1031,7 @@ impl From<AppError> for CliFailure {
             )
             .with_hint("核对参数：`mediterranean manifest` 或 `mediterranean guide <topic>`；可先用 --dry-run 预演。"),
             AppError::NotFound(message) => Self::new("not_found", EXIT_ERROR, format!("not found: {message}"))
-                .with_hint("先运行 `mediterranean --json context` 或 `mediterranean --json host list` 核对名称/ID。"),
+                .with_hint("先运行 `mediterranean hosts` 或 `mediterranean host list` 核对名称/ID。"),
             AppError::HostKey(message) => Self::new(
                 "host_key_error",
                 EXIT_ERROR,
@@ -1063,30 +1045,30 @@ impl From<AppError> for CliFailure {
                 Self::new("vault_error", EXIT_ERROR, format!("vault error: {message}"))
             }
             AppError::Ssh(message) => Self::new("ssh_error", EXIT_ERROR, format!("ssh error: {message}"))
-                .with_hint("SSH 连接或执行失败：确认主机可达、用户名与认证配置正确，可运行 `mediterranean host test <host>` 诊断。")
-                .with_retryable(true),
+                .with_hint("SSH 连接或执行失败：确认主机可达、用户名与认证配置正确，可运行 `mediterranean host test <host>` 诊断。"),
             AppError::Internal(message) => {
                 Self::new("internal_error", EXIT_ERROR, format!("internal error: {message}"))
             }
             AppError::Cloud(message) => {
                 Self::new("cloud_error", EXIT_ERROR, format!("cloud error: {message}"))
                     .with_hint("云 API 调用失败：核对云账号/区域配置与网络，可用 `cloud account test` 诊断。")
-                    .with_retryable(true)
             }
             AppError::Notify(message) => {
                 Self::new("notify_error", EXIT_ERROR, format!("notify error: {message}"))
                     .with_hint("通知发送失败：检查渠道 URL、密钥与网络。")
-                    .with_retryable(true)
             }
             AppError::Git(message) => Self::new("git_error", EXIT_ERROR, format!("git error: {message}"))
-                .with_hint("Git 操作失败：确认仓库路径存在、是 git 仓库且远程可访问；可用 `mediterranean --json git status --repo <name>` 诊断。工作区有未提交修改时需显式 `--discard` 并获人工批准。"),
+                .with_hint("Git 操作失败：确认仓库路径存在、是 git 仓库且远程可访问；可用 `mediterranean git status --repo <name>` 诊断。工作区有未提交修改时需显式 `--discard` 并获人工批准。"),
+            AppError::GitLab(message) => {
+                Self::new("gitlab_error", EXIT_ERROR, format!("gitlab error: {message}"))
+                    .with_hint("GitLab 操作失败：核对 GitLab 地址、Access Token、TLS 与本地目录权限。")
+            }
             AppError::Jenkins(message) => Self::new(
                 "jenkins_error",
                 EXIT_ERROR,
                 format!("jenkins error: {message}"),
             )
-            .with_hint("Jenkins 请求失败：核对服务器地址、用户名/API Token、TLS 与网络；可用 `mediterranean --json jenkins server test <name>` 诊断。")
-            .with_retryable(true),
+            .with_hint("Jenkins 请求失败：核对服务器地址、用户名/API Token、TLS 与网络；可用 `mediterranean jenkins server test <name>` 诊断。"),
         }
     }
 }
@@ -1149,43 +1131,6 @@ impl HostKeyApprover for CliApprover {
     }
 }
 
-fn meta(started: Instant) -> Value {
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "elapsed_ms": started.elapsed().as_millis() as u64,
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-    })
-}
-
-fn envelope_ok<T: Serialize>(data: T, started: Instant) -> Value {
-    json!({
-        "ok": true,
-        "data": data,
-        "error": Value::Null,
-        "meta": meta(started),
-    })
-}
-
-fn envelope_err(failure: &CliFailure, started: Instant) -> Value {
-    let mut error = json!({
-        "code": failure.code,
-        "message": failure.message,
-        "retryable": failure.retryable,
-    });
-    if let Some(hint) = &failure.hint {
-        error["hint"] = json!(hint);
-    }
-    if let Some(details) = &failure.details {
-        error["details"] = details.clone();
-    }
-    json!({
-        "ok": false,
-        "data": Value::Null,
-        "error": error,
-        "meta": meta(started),
-    })
-}
-
 /// Read a secret from stdin, stripping only trailing CR/LF (preserves spaces).
 fn read_stdin_trimmed() -> Result<String, CliFailure> {
     let mut buf = String::new();
@@ -1213,52 +1158,523 @@ fn pick_secret(
     }
 }
 
-fn truncate_output(text: &str, max_bytes: usize) -> (String, bool, usize) {
-    let total = text.len();
-    if max_bytes == 0 || total <= max_bytes {
-        return (text.to_string(), false, total);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_string(), true, total)
+fn emit<T>(data: T, _started: Instant, human: impl FnOnce(&T)) -> Result<(), CliFailure> {
+    human(&data);
+    Ok(())
 }
 
-fn emit<T: Serialize>(
-    json_mode: bool,
-    data: T,
-    started: Instant,
-    human: impl FnOnce(&T),
-) -> Result<(), CliFailure> {
-    if json_mode {
-        let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
-            .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
-        println!("{text}");
+fn normalize_remote_exit(code: i32) -> i32 {
+    if code == 0 {
+        0
+    } else if code < 0 {
+        1
+    } else if code > 255 {
+        255
     } else {
-        human(&data);
+        code
     }
-    Ok(())
+}
+
+fn native_exit_for_error(err: &AppError) -> i32 {
+    match err {
+        AppError::PolicyDenied { .. } | AppError::PolicyDeniedOnHost { .. } => EXIT_POLICY_DENIED,
+        AppError::ConfirmationRequired { .. }
+        | AppError::ConfirmationDenied { .. }
+        | AppError::ApprovalInvalid(_) => EXIT_NEEDS_CONFIRMATION,
+        AppError::InvalidInput(_) => EXIT_INVALID_INPUT,
+        AppError::NotFound(_) | AppError::HostKey(_) | AppError::Ssh(_) | AppError::Timeout(_) => {
+            EXIT_CONNECTION
+        }
+        _ => EXIT_ERROR,
+    }
+}
+
+fn is_connection_error(err: &AppError) -> bool {
+    matches!(
+        err,
+        AppError::NotFound(_) | AppError::HostKey(_) | AppError::Ssh(_) | AppError::Timeout(_)
+    )
+}
+
+fn native_exec_failure(err: AppError) -> CliFailure {
+    let exit = native_exit_for_error(&err);
+    let mut text = String::new();
+    match &err {
+        AppError::ConfirmationRequired {
+            rule_id,
+            reason,
+            target,
+            command,
+            approval_id,
+            hosts,
+        } => {
+            text.push_str(&format!(
+                "mediterranean: confirmation required ({rule_id}): {reason}\n"
+            ));
+            if hosts.len() > 1 {
+                text.push_str(&format!("hosts: {}\n", hosts.join(",")));
+            } else {
+                text.push_str(&format!("host: {target}\n"));
+            }
+            text.push_str(&format!("command: {command}\n"));
+            if let Some(id) = approval_id {
+                text.push_str(&format!("approval_id: {id}\n"));
+                text.push_str(&format!(
+                    "approve in the desktop app or run `mediterranean approval approve {id}`, then retry the same command with --approval {id}\n"
+                ));
+            }
+        }
+        AppError::NotFound(_) => {
+            text.push_str(&format!("mediterranean: {err}\n"));
+            text.push_str("hint: run `mediterranean hosts` to list configured hosts\n");
+        }
+        AppError::HostKey(_) => {
+            text.push_str(&format!("mediterranean: {err}\n"));
+            text.push_str("hint: ask the user to test the connection in the desktop app or run `mediterranean host test <host>` in an interactive terminal; do not edit known_hosts\n");
+        }
+        AppError::ApprovalInvalid(_) => {
+            text.push_str(&format!("mediterranean: {err}\n"));
+            text.push_str("hint: rerun the same command to request a new approval\n");
+        }
+        _ => {
+            text.push_str(&format!("mediterranean: {err}\n"));
+        }
+    }
+    let mut failure = CliFailure::from(err);
+    failure.exit = exit;
+    failure.native_text = Some(text);
+    failure
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApprovalWait {
+    Approved,
+    Denied,
+    Expired,
+    TimedOut,
+    Consumed,
+    Missing,
+}
+
+async fn wait_for_approval(
+    app: &Arc<application::App>,
+    id: &str,
+    timeout_secs: u64,
+) -> Result<ApprovalWait, CliFailure> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        let now = chrono::Utc::now().timestamp_millis();
+        match app.get_approval(id).await? {
+            None => return Ok(ApprovalWait::Missing),
+            Some(request) => match request.status.as_str() {
+                "approved" => {
+                    if now < request.expires_at {
+                        return Ok(ApprovalWait::Approved);
+                    }
+                    return Ok(ApprovalWait::Expired);
+                }
+                "denied" => return Ok(ApprovalWait::Denied),
+                "consumed" => return Ok(ApprovalWait::Consumed),
+                _ => {
+                    if now >= request.expires_at {
+                        return Ok(ApprovalWait::Expired);
+                    }
+                }
+            },
+        }
+        if Instant::now() >= deadline {
+            return Ok(ApprovalWait::TimedOut);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        tokio::time::sleep(remaining.min(Duration::from_millis(500))).await;
+    }
+}
+
+fn approval_wait_failure(
+    outcome: ApprovalWait,
+    approval_id: &str,
+    rule_id: &str,
+    reason: &str,
+    target: &str,
+    command: &str,
+    hosts: &[String],
+) -> CliFailure {
+    let mut text = String::new();
+    let (code, message) = match outcome {
+        ApprovalWait::Denied => {
+            text.push_str(&format!(
+                "mediterranean: confirmation denied by human ({rule_id}): {reason}\n"
+            ));
+            push_approval_target_lines(&mut text, target, command, approval_id, hosts);
+            ("confirmation_denied", format!("confirmation denied by human ({rule_id}): {reason}"))
+        }
+        ApprovalWait::TimedOut => {
+            text.push_str(&format!(
+                "mediterranean: confirmation still pending ({rule_id}): {reason}\n"
+            ));
+            push_approval_target_lines(&mut text, target, command, approval_id, hosts);
+            text.push_str(&format!(
+                "approve in the desktop app, then retry the same command with --approval {approval_id}\n"
+            ));
+            (
+                "confirmation_required",
+                format!("confirmation still pending ({rule_id}): wait timed out"),
+            )
+        }
+        ApprovalWait::Expired | ApprovalWait::Consumed | ApprovalWait::Missing => {
+            let state = match outcome {
+                ApprovalWait::Expired => "expired",
+                ApprovalWait::Consumed => "already used",
+                _ => "not found",
+            };
+            text.push_str(&format!(
+                "mediterranean: approval '{approval_id}' is {state}; rerun the original command to request a new approval\n"
+            ));
+            (
+                "approval_invalid",
+                format!("approval '{approval_id}' is {state}"),
+            )
+        }
+        ApprovalWait::Approved => unreachable!("approved is handled by the caller"),
+    };
+    let mut failure = CliFailure::new(code, EXIT_NEEDS_CONFIRMATION, message);
+    failure.native_text = Some(text);
+    failure
+}
+
+fn push_approval_target_lines(
+    text: &mut String,
+    target: &str,
+    command: &str,
+    approval_id: &str,
+    hosts: &[String],
+) {
+    if hosts.len() > 1 {
+        text.push_str(&format!("hosts: {}\n", hosts.join(",")));
+    } else {
+        text.push_str(&format!("host: {target}\n"));
+    }
+    text.push_str(&format!("command: {command}\n"));
+    text.push_str(&format!("approval_id: {approval_id}\n"));
+}
+
+async fn await_approval_decision(
+    app: &Arc<application::App>,
+    approval_id: &str,
+    timeout_secs: u64,
+    rule_id: &str,
+    reason: &str,
+    target: &str,
+    command: &str,
+    hosts: &[String],
+) -> Result<(), CliFailure> {
+    eprintln!(
+        "mediterranean: waiting for human approval in the desktop app (up to {timeout_secs}s)..."
+    );
+    eprintln!("approval_id: {approval_id}");
+    match wait_for_approval(app, approval_id, timeout_secs).await? {
+        ApprovalWait::Approved => {
+            eprintln!("mediterranean: approval granted, continuing...");
+            Ok(())
+        }
+        other => Err(approval_wait_failure(
+            other, approval_id, rule_id, reason, target, command, hosts,
+        )),
+    }
+}
+
+async fn prewait_existing_approval(
+    app: &Arc<application::App>,
+    data_dir: &Option<PathBuf>,
+    approval_id: Option<&str>,
+    timeout_secs: u64,
+) -> Result<(), CliFailure> {
+    if timeout_secs == 0 {
+        return Ok(());
+    }
+    let Some(id) = approval_id else {
+        return Ok(());
+    };
+    let Some(request) = app.get_approval(id).await? else {
+        return Ok(());
+    };
+    if request.status == "consumed" {
+        return Ok(());
+    }
+    if request.status == "pending" {
+        notify_desktop_approval(data_dir, id);
+    }
+    let hosts: Vec<String> = if request.kind == "exec" {
+        request
+            .target
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    await_approval_decision(
+        app,
+        id,
+        timeout_secs,
+        &request.rule_id,
+        &request.reason,
+        &request.target,
+        &request.command,
+        &hosts,
+    )
+    .await
+}
+
+/// Best-effort wake-up of the desktop approval UI. The request is already in
+/// the shared SQLite queue; if launching fails the next GUI start still sees it.
+fn notify_desktop_approval(data_dir: &Option<PathBuf>, approval_id: &str) {
+    if std::env::var("MEDITERRANEAN_NO_DESKTOP_NOTIFY")
+        .map(|value| value == "1")
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let Some(exe) = find_desktop_exe(data_dir) else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--approval-notify").arg(approval_id);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let _ = cmd.spawn();
+}
+
+fn find_desktop_exe(data_dir: &Option<PathBuf>) -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("MEDITERRANEAN_DESKTOP_EXE") {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let data_dir = data_dir
+        .clone()
+        .or_else(|| bootstrap::default_data_dir().ok());
+    if let Some(dir) = &data_dir {
+        if let Ok(raw) = std::fs::read_to_string(dir.join("desktop_exe_path.txt")) {
+            let candidate = PathBuf::from(raw.trim());
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let name = if cfg!(windows) {
+                "mediterranean-desktop.exe"
+            } else {
+                "mediterranean-desktop"
+            };
+            let candidate = parent.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let candidates = [
+        r"D:\Program Files\Mediterranean\mediterranean-desktop.exe",
+        r"C:\Program Files\Mediterranean\mediterranean-desktop.exe",
+        r"C:\Program Files (x86)\Mediterranean\mediterranean-desktop.exe",
+    ];
+    for candidate in candidates {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(star_pos) = star {
+            pi = star_pos + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetMode {
+    Single,
+    Batch,
+}
+
+async fn resolve_targets(
+    app: &Arc<application::App>,
+    spec: &str,
+) -> Result<(Vec<Host>, TargetMode), AppError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("host target must not be empty".into()));
+    }
+    let batch_syntax = trimmed.contains(',')
+        || trimmed.eq_ignore_ascii_case("all")
+        || trimmed.contains('*')
+        || trimmed.contains('?');
+    if !batch_syntax {
+        let host = app.resolve_host(trimmed).await?;
+        return Ok((vec![host], TargetMode::Single));
+    }
+    let all_hosts = app.list_hosts().await?;
+    let tokens: Vec<String> = if trimmed.eq_ignore_ascii_case("all") {
+        vec!["all".to_string()]
+    } else {
+        trimmed
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    if tokens.is_empty() {
+        return Err(AppError::InvalidInput("host target must not be empty".into()));
+    }
+    let mut selected: Vec<Host> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for token in tokens {
+        if token.eq_ignore_ascii_case("all") {
+            for host in &all_hosts {
+                if !seen.contains(&host.id) {
+                    seen.push(host.id.clone());
+                    selected.push(host.clone());
+                }
+            }
+        } else if token.contains('*') || token.contains('?') {
+            let mut matched = false;
+            for host in &all_hosts {
+                if glob_match(&token, &host.name) {
+                    matched = true;
+                    if !seen.contains(&host.id) {
+                        seen.push(host.id.clone());
+                        selected.push(host.clone());
+                    }
+                }
+            }
+            if !matched {
+                return Err(AppError::NotFound(format!(
+                    "no host matches pattern '{token}'"
+                )));
+            }
+        } else {
+            let host = app.resolve_host(&token).await?;
+            if !seen.contains(&host.id) {
+                seen.push(host.id.clone());
+                selected.push(host);
+            }
+        }
+    }
+    if selected.is_empty() {
+        return Err(AppError::NotFound(format!(
+            "no hosts matched '{trimmed}'"
+        )));
+    }
+    Ok((selected, TargetMode::Batch))
+}
+
+fn pipefail_bash_missing(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("bash: not found") || lower.contains("bash: command not found")
+}
+
+fn print_batch_outcomes(outcomes: &[BatchExecOutcome], pipefail: bool) -> i32 {
+    let mut out = std::io::stdout().lock();
+    let mut err_out = std::io::stderr().lock();
+    let mut connection_failure = false;
+    let mut local_failure: Option<i32> = None;
+    let mut first_remote_nonzero: Option<i32> = None;
+    for outcome in outcomes {
+        match &outcome.result {
+            Ok(output) => {
+                let _ = writeln!(out, "==> {} <==", outcome.host);
+                let _ = out.write_all(output.stdout.as_bytes());
+                if !output.stdout.is_empty() && !output.stdout.ends_with('\n') {
+                    let _ = writeln!(out);
+                }
+                if !output.stderr.is_empty() {
+                    let _ = writeln!(err_out, "==> {} (stderr) <==", outcome.host);
+                    let _ = err_out.write_all(output.stderr.as_bytes());
+                    if !output.stderr.ends_with('\n') {
+                        let _ = writeln!(err_out);
+                    }
+                }
+                if pipefail && output.exit_code != 0 && pipefail_bash_missing(&output.stderr) {
+                    let _ = writeln!(
+                        err_out,
+                        "mediterranean: --pipefail requires bash on {}; retry without --pipefail or avoid pipelines",
+                        outcome.host
+                    );
+                }
+                if output.exit_code != 0 && first_remote_nonzero.is_none() {
+                    first_remote_nonzero = Some(normalize_remote_exit(output.exit_code));
+                }
+            }
+            Err(err) => {
+                if is_connection_error(err) {
+                    connection_failure = true;
+                } else if local_failure.is_none() {
+                    local_failure = Some(native_exit_for_error(err));
+                }
+                let _ = writeln!(err_out, "==> {} (stderr) <==", outcome.host);
+                let _ = writeln!(err_out, "mediterranean: {err}");
+            }
+        }
+    }
+    let _ = out.flush();
+    let _ = err_out.flush();
+    if connection_failure {
+        EXIT_CONNECTION
+    } else if let Some(code) = local_failure {
+        code
+    } else {
+        first_remote_nonzero.unwrap_or(EXIT_OK)
+    }
 }
 
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
     let started = Instant::now();
-    let json_mode = cli.json;
     let code = match run(cli, started).await {
         Ok(()) => EXIT_OK,
         Err(failure) => {
-            if json_mode {
-                let text = serde_json::to_string_pretty(&envelope_err(&failure, started))
-                    .unwrap_or_else(|_| {
-                        format!(
-                            "{{\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"{}\"}}}}",
-                            failure.code,
-                            failure.message.replace('"', "'")
-                        )
-                    });
-                println!("{text}");
+            if failure.silent {
+                // Native mode: stdout/stderr were already passed through.
+            } else if let Some(text) = &failure.native_text {
+                eprint!("{text}");
+                if !text.ends_with('\n') {
+                    eprintln!();
+                }
             } else {
                 eprintln!("error[{}]: {}", failure.code, failure.message);
                 if let Some(hint) = &failure.hint {
@@ -1272,7 +1688,6 @@ async fn main() {
 }
 
 async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
-    let json_mode = cli.json;
     let data_dir = cli.data_dir.clone();
     match cli.command {
         Commands::Manifest => {
@@ -1282,8 +1697,8 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
             println!("{text}");
             Ok(())
         }
-        Commands::Guide { topic } => handle_guide(topic, json_mode, started),
-        Commands::Agent { command } => handle_agent(command, json_mode, started),
+        Commands::Guide { topic } => handle_guide(topic, started),
+        Commands::Agent { command } => handle_agent(command, started),
         command => {
             let app = bootstrap::build_app(
                 data_dir.clone(),
@@ -1292,7 +1707,7 @@ async fn run(cli: Cli, started: Instant) -> Result<(), CliFailure> {
             )
             .await
             .map_err(|e| CliFailure::new("bootstrap_error", EXIT_ERROR, e.to_string()))?;
-            run_with_app(app, command, data_dir, json_mode, started).await
+            run_with_app(app, command, data_dir, started).await
         }
     }
 }
@@ -1301,12 +1716,20 @@ async fn run_with_app(
     app: Arc<application::App>,
     command: Commands,
     data_dir: Option<PathBuf>,
-    json_mode: bool,
     started: Instant,
 ) -> Result<(), CliFailure> {
     match command {
         Commands::Manifest | Commands::Guide { .. } | Commands::Agent { .. } => {
             unreachable!("handled before app bootstrap")
+        }
+        Commands::Hosts => {
+            let hosts = app.list_hosts().await?;
+            let names: Vec<String> = hosts.iter().map(|host| host.name.clone()).collect();
+            emit(json!({ "hosts": &names }), started, |_| {
+                for name in &names {
+                    println!("{name}");
+                }
+            })?
         }
         Commands::Host { command } => match command {
             HostCmd::Add(args) => {
@@ -1326,7 +1749,7 @@ async fn run_with_app(
                         tags: args.tags,
                     })
                     .await?;
-                emit(json_mode, &host, started, |host| {
+                emit(&host, started, |host| {
                     println!(
                         "added host '{}' ({}) {}@{}:{}",
                         host.name, host.id, host.username, host.address, host.port
@@ -1353,7 +1776,7 @@ async fn run_with_app(
                         },
                     )
                     .await?;
-                emit(json_mode, &host, started, |host| {
+                emit(&host, started, |host| {
                     println!(
                         "updated host '{}' ({}) {}@{}:{}",
                         host.name, host.id, host.username, host.address, host.port
@@ -1362,9 +1785,7 @@ async fn run_with_app(
             }
             HostCmd::List => {
                 let hosts = app.list_hosts().await?;
-                emit(
-                    json_mode,
-                    json!({ "hosts": &hosts }),
+                emit(json!({ "hosts": &hosts }),
                     started,
                     |_| {
                         if hosts.is_empty() {
@@ -1391,7 +1812,7 @@ async fn run_with_app(
             }
             HostCmd::Remove { host } => {
                 let removed = app.remove_host(&host).await?;
-                emit(json_mode, &removed, started, |removed| {
+                emit(&removed, started, |removed| {
                     println!("removed host '{}' ({})", removed.name, removed.id);
                 })?
             }
@@ -1412,9 +1833,7 @@ async fn run_with_app(
                             passphrase,
                         })
                         .await?;
-                    emit(
-                        json_mode,
-                        json!({
+                    emit(json!({
                             "host": args.host.unwrap_or_else(|| address.clone()),
                             "address": address,
                             "fingerprint": fingerprint,
@@ -1433,9 +1852,7 @@ async fn run_with_app(
                         )
                     })?;
                     let fingerprint = app.test_connection(&host).await?;
-                    emit(
-                        json_mode,
-                        json!({
+                    emit(json!({
                             "host": host,
                             "fingerprint": fingerprint,
                             "trusted": true,
@@ -1450,7 +1867,7 @@ async fn run_with_app(
                 let summary = app
                     .import_ssh_config(file.map(|p| p.to_string_lossy().into_owned()))
                     .await?;
-                emit(json_mode, &summary, started, |summary| {
+                emit(&summary, started, |summary| {
                     println!(
                         "imported from {}: {} entries, {} added, {} skipped",
                         summary.path,
@@ -1468,68 +1885,223 @@ async fn run_with_app(
             }
         },
         Commands::Exec(args) => {
+            let target_spec = args
+                .target
+                .clone()
+                .or_else(|| args.host.clone())
+                .ok_or_else(|| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, "missing host target")
+                        .with_hint(
+                            "usage: mediterranean exec <host|hosts|pattern|all> '<linux command>'",
+                        )
+                })?;
+            let command = args
+                .command
+                .clone()
+                .or_else(|| args.cmd.clone())
+                .ok_or_else(|| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, "missing command")
+                        .with_hint(
+                            "usage: mediterranean exec <host|hosts|pattern|all> '<linux command>'",
+                        )
+                })?;
+            let (hosts, mode) = resolve_targets(&app, &target_spec)
+                .await
+                .map_err(native_exec_failure)?;
+
             if args.dry_run {
-                let host = app.resolve_host(&args.host).await?;
-                let input = PolicyCheckInput {
-                    command: args.cmd.clone(),
-                    host_name: Some(host.name.clone()),
-                    host_tags: host.tags.clone(),
-                };
-                let decision = app.check_policy(&input);
-                let requires_approval = matches!(decision, PolicyDecision::RequireConfirm { .. });
-                emit(
-                    json_mode,
-                    json!({
-                        "host": host.name,
-                        "command": args.cmd,
-                        "decision": decision,
-                        "would_execute": matches!(decision, PolicyDecision::Allow),
-                        "requires_approval": requires_approval,
-                    }),
-                    started,
-                    |value| {
-                        println!(
-                            "host: {}\ndecision: {}\nwould_execute: {}",
-                            value["host"], value["decision"], value["would_execute"]
-                        );
-                    },
-                )?
-            } else {
-                let options = ExecOptions {
-                    approval_id: args.approval,
-                    timeout: if args.timeout == 0 {
-                        None
-                    } else {
-                        Some(Duration::from_secs(args.timeout))
-                    },
-                    actor: Some("cli".to_string()),
-                };
-                let output = app
-                    .exec_command_with_options(&args.host, None, &args.cmd, options)
-                    .await?;
-                let (stdout, stdout_truncated, stdout_total_bytes) =
-                    truncate_output(&output.stdout, args.max_output_bytes);
-                let (stderr, stderr_truncated, stderr_total_bytes) =
-                    truncate_output(&output.stderr, args.max_output_bytes);
-                let value = json!({
-                    "host": args.host,
-                    "stdout": stdout,
-                    "stdout_truncated": stdout_truncated,
-                    "stdout_total_bytes": stdout_total_bytes,
-                    "stderr": stderr,
-                    "stderr_truncated": stderr_truncated,
-                    "stderr_total_bytes": stderr_total_bytes,
-                    "exit_code": output.exit_code,
-                });
-                if json_mode {
-                    emit(json_mode, value, started, |_| {})?;
-                } else {
-                    print!("{}", output.stdout);
-                    if !output.stderr.is_empty() {
-                        eprint!("{}", output.stderr);
+                for host in &hosts {
+                    let input = PolicyCheckInput {
+                        command: command.clone(),
+                        host_name: Some(host.name.clone()),
+                        host_tags: host.tags.clone(),
+                    };
+                    let decision = app.check_policy(&input);
+                    match decision {
+                        PolicyDecision::Allow => {
+                            if mode == TargetMode::Single {
+                                println!("host: {}\ndecision: allow\nwould_execute: true", host.name);
+                            } else {
+                                println!("{}: allow (would_execute=true)", host.name);
+                            }
+                        }
+                        PolicyDecision::Deny { rule_id, reason } => {
+                            if mode == TargetMode::Single {
+                                println!(
+                                    "host: {}\ndecision: deny\nrule: {rule_id}\nreason: {reason}\nwould_execute: false",
+                                    host.name
+                                );
+                            } else {
+                                println!("{}: deny ({rule_id}: {reason})", host.name);
+                            }
+                        }
+                        PolicyDecision::RequireConfirm { rule_id, reason } => {
+                            if mode == TargetMode::Single {
+                                println!(
+                                    "host: {}\ndecision: require_confirm\nrule: {rule_id}\nreason: {reason}\nwould_execute: false",
+                                    host.name
+                                );
+                            } else {
+                                println!("{}: require_confirm ({rule_id}: {reason})", host.name);
+                            }
+                        }
                     }
+                }
+                return Ok(());
+            }
+
+            let wait_secs = args.wait_approval.unwrap_or(0);
+            let options = ExecOptions {
+                approval_id: args.approval.clone(),
+                timeout: if args.timeout == 0 {
+                    None
+                } else {
+                    Some(Duration::from_secs(args.timeout))
+                },
+                actor: Some("cli".to_string()),
+                pipefail: args.pipefail,
+            };
+            prewait_existing_approval(&app, &data_dir, options.approval_id.as_deref(), wait_secs)
+                .await?;
+
+            match mode {
+                TargetMode::Single => {
+                    let host = &hosts[0];
+                    let mut run_options = options.clone();
+                    let mut waited = false;
+                    let output = loop {
+                        match app
+                            .exec_command_with_options(&host.name, None, &command, run_options.clone())
+                            .await
+                        {
+                            Ok(output) => break output,
+                            Err(AppError::ConfirmationRequired {
+                                rule_id,
+                                reason,
+                                target,
+                                command: requested_command,
+                                approval_id,
+                                hosts: requested_hosts,
+                            }) => {
+                                let Some(id) = approval_id else {
+                                    return Err(native_exec_failure(AppError::ConfirmationRequired {
+                                        rule_id,
+                                        reason,
+                                        target,
+                                        command: requested_command,
+                                        approval_id: None,
+                                        hosts: requested_hosts,
+                                    }));
+                                };
+                                notify_desktop_approval(&data_dir, &id);
+                                if wait_secs > 0 && !waited {
+                                    await_approval_decision(
+                                        &app,
+                                        &id,
+                                        wait_secs,
+                                        &rule_id,
+                                        &reason,
+                                        &target,
+                                        &requested_command,
+                                        &requested_hosts,
+                                    )
+                                    .await?;
+                                    run_options.approval_id = Some(id);
+                                    waited = true;
+                                    continue;
+                                }
+                                return Err(native_exec_failure(AppError::ConfirmationRequired {
+                                    rule_id,
+                                    reason,
+                                    target,
+                                    command: requested_command,
+                                    approval_id: Some(id),
+                                    hosts: requested_hosts,
+                                }));
+                            }
+                            Err(err) => return Err(native_exec_failure(err)),
+                        }
+                    };
+                    let mut stdout = std::io::stdout().lock();
+                    let _ = stdout.write_all(output.stdout.as_bytes());
+                    let _ = stdout.flush();
+                    let mut stderr = std::io::stderr().lock();
+                    let _ = stderr.write_all(output.stderr.as_bytes());
+                    if args.pipefail
+                        && output.exit_code != 0
+                        && pipefail_bash_missing(&output.stderr)
+                    {
+                        let _ = writeln!(
+                            stderr,
+                            "mediterranean: --pipefail requires bash on the remote host; retry without --pipefail or avoid pipelines"
+                        );
+                    }
+                    let _ = stderr.flush();
                     if output.exit_code != 0 {
-                        eprintln!("[remote exit code: {}]", output.exit_code);
+                        return Err(CliFailure::silent_exit(normalize_remote_exit(
+                            output.exit_code,
+                        )));
+                    }
+                }
+                TargetMode::Batch => {
+                    let mut run_options = options.clone();
+                    let mut waited = false;
+                    let outcomes = loop {
+                        match app
+                            .exec_commands_batch(hosts.clone(), &command, run_options.clone())
+                            .await
+                        {
+                            Ok(outcomes) => break outcomes,
+                            Err(AppError::ConfirmationRequired {
+                                rule_id,
+                                reason,
+                                target,
+                                command: requested_command,
+                                approval_id,
+                                hosts: requested_hosts,
+                            }) => {
+                                let Some(id) = approval_id else {
+                                    return Err(native_exec_failure(AppError::ConfirmationRequired {
+                                        rule_id,
+                                        reason,
+                                        target,
+                                        command: requested_command,
+                                        approval_id: None,
+                                        hosts: requested_hosts,
+                                    }));
+                                };
+                                notify_desktop_approval(&data_dir, &id);
+                                if wait_secs > 0 && !waited {
+                                    await_approval_decision(
+                                        &app,
+                                        &id,
+                                        wait_secs,
+                                        &rule_id,
+                                        &reason,
+                                        &target,
+                                        &requested_command,
+                                        &requested_hosts,
+                                    )
+                                    .await?;
+                                    run_options.approval_id = Some(id);
+                                    waited = true;
+                                    continue;
+                                }
+                                return Err(native_exec_failure(AppError::ConfirmationRequired {
+                                    rule_id,
+                                    reason,
+                                    target,
+                                    command: requested_command,
+                                    approval_id: Some(id),
+                                    hosts: requested_hosts,
+                                }));
+                            }
+                            Err(err) => return Err(native_exec_failure(err)),
+                        }
+                    };
+                    let exit = print_batch_outcomes(&outcomes, args.pipefail);
+                    if exit != EXIT_OK {
+                        return Err(CliFailure::silent_exit(exit));
                     }
                 }
             }
@@ -1550,7 +2122,7 @@ async fn run_with_app(
                             EXIT_INVALID_INPUT,
                             "jenkins API token is required (use --token-stdin)",
                         )
-                        .with_hint("推荐：echo $TOKEN | mediterranean --json jenkins server add --url <url> --username <user> --token-stdin")
+                        .with_hint("推荐：echo $TOKEN | mediterranean jenkins server add --url <url> --username <user> --token-stdin")
                     })?;
                     let server = app
                         .add_jenkins_server(application::NewJenkinsServer {
@@ -1561,7 +2133,7 @@ async fn run_with_app(
                             verify_tls: !insecure,
                         })
                         .await?;
-                    emit(json_mode, &server, started, |server| {
+                    emit(&server, started, |server| {
                         println!(
                             "added jenkins server '{}' url={} username={} id={}",
                             server.name, server.url, server.username, server.id
@@ -1570,9 +2142,7 @@ async fn run_with_app(
                 }
                 JenkinsServerCmd::List => {
                     let servers = app.list_jenkins_servers().await?;
-                    emit(
-                        json_mode,
-                        json!({ "servers": &servers }),
+                    emit(json!({ "servers": &servers }),
                         started,
                         |_| {
                             if servers.is_empty() {
@@ -1593,18 +2163,14 @@ async fn run_with_app(
                 }
                 JenkinsServerCmd::Remove { server } => {
                     let removed = app.remove_jenkins_server(&server).await?;
-                    emit(
-                        json_mode,
-                        json!({ "removed": &removed }),
+                    emit(json!({ "removed": &removed }),
                         started,
                         |_| println!("removed jenkins server '{}'", removed.name),
                     )?
                 }
                 JenkinsServerCmd::Test { server } => {
                     let result = app.test_jenkins_server(&server).await?;
-                    emit(
-                        json_mode,
-                        json!({ "server": server, "result": result }),
+                    emit(json!({ "server": server, "result": result }),
                         started,
                         |_| println!("jenkins ok: {result}"),
                     )?
@@ -1612,7 +2178,7 @@ async fn run_with_app(
             },
             JenkinsCmd::Sync { server } => {
                 let result = app.sync_jenkins(server.as_deref()).await?;
-                emit(json_mode, &result, started, |result| {
+                emit(&result, started, |result| {
                     for server in &result.servers {
                         println!(
                             "synced server '{}': {} jobs",
@@ -1630,9 +2196,7 @@ async fn run_with_app(
                 let jobs = app
                     .list_jenkins_jobs(env.as_deref(), service.as_deref(), search.as_deref())
                     .await?;
-                emit(
-                    json_mode,
-                    json!({ "jobs": &jobs }),
+                emit(json!({ "jobs": &jobs }),
                     started,
                     |_| {
                         if jobs.is_empty() {
@@ -1659,9 +2223,7 @@ async fn run_with_app(
             }
             JenkinsCmd::Builds { job, limit } => {
                 let builds = app.jenkins_builds(&job, limit).await?;
-                emit(
-                    json_mode,
-                    json!({ "job": job, "builds": &builds }),
+                emit(json!({ "job": job, "builds": &builds }),
                     started,
                     |_| {
                         if builds.is_empty() {
@@ -1700,7 +2262,7 @@ async fn run_with_app(
                     })?;
                     app.resolve_last_success(&service, &env).await?
                 };
-                emit(json_mode, &result, started, |result| {
+                emit(&result, started, |result| {
                     println!(
                         "job {} #{} result={} commit={}",
                         result.job.name,
@@ -1727,7 +2289,7 @@ async fn run_with_app(
                             remote,
                         })
                         .await?;
-                    emit(json_mode, &repo, started, |repo| {
+                    emit(&repo, started, |repo| {
                         println!(
                             "registered git repo '{}' path={} service={} remote={}",
                             repo.name, repo.path, repo.service, repo.remote
@@ -1736,9 +2298,7 @@ async fn run_with_app(
                 }
                 GitRepoCmd::List => {
                     let repos = app.list_git_repos().await?;
-                    emit(
-                        json_mode,
-                        json!({ "repos": &repos }),
+                    emit(json!({ "repos": &repos }),
                         started,
                         |_| {
                             if repos.is_empty() {
@@ -1755,9 +2315,7 @@ async fn run_with_app(
                 }
                 GitRepoCmd::Remove { name } => {
                     let removed = app.remove_git_repo(&name).await?;
-                    emit(
-                        json_mode,
-                        json!({ "removed": &removed }),
+                    emit(json!({ "removed": &removed }),
                         started,
                         |_| println!("unregistered git repo '{}'", removed.name),
                     )?
@@ -1766,7 +2324,7 @@ async fn run_with_app(
             GitCmd::Status { repo } => {
                 if let Some(reference) = repo {
                     let view = app.git_repo_status(&reference).await?;
-                    emit(json_mode, &view, started, |view| {
+                    emit(&view, started, |view| {
                         println!(
                             "{}  path={}  branch={} head={} dirty={} untracked={}",
                             view.repo.name,
@@ -1782,9 +2340,7 @@ async fn run_with_app(
                     })?
                 } else {
                     let views = app.list_git_repos_with_status().await?;
-                    emit(
-                        json_mode,
-                        json!({ "repos": &views }),
+                    emit(json!({ "repos": &views }),
                         started,
                         |_| {
                             if views.is_empty() {
@@ -1838,13 +2394,10 @@ async fn run_with_app(
                         EXIT_ERROR,
                         format!("git fetch failed: {summary}"),
                     )
-                    .with_hint("检查远程地址、网络与凭据（使用系统 git 配置）；可运行 `mediterranean --json git status --repo <name>` 诊断。")
-                    .with_retryable(true)
-                    .with_details(json!({ "reports": &reports })));
+                    .with_hint("检查远程地址、网络与凭据（使用系统 git 配置）；可运行 `mediterranean git status --repo <name>` 诊断。")
+                    );
                 }
-                emit(
-                    json_mode,
-                    json!({ "reports": &reports }),
+                emit(json!({ "reports": &reports }),
                     started,
                     |_| {
                         for report in &reports {
@@ -1861,9 +2414,7 @@ async fn run_with_app(
             }
             GitCmd::Log { repo, limit } => {
                 let commits = app.git_repo_log(&repo, limit).await?;
-                emit(
-                    json_mode,
-                    json!({ "repo": repo, "commits": &commits }),
+                emit(json!({ "repo": repo, "commits": &commits }),
                     started,
                     |_| {
                         for commit in &commits {
@@ -1882,21 +2433,77 @@ async fn run_with_app(
                 discard,
                 dry_run,
                 approval,
+                wait_approval,
             } => {
-                let opts = application::OperationOptions::cli(approval);
-                let result = app
-                    .switch_git_repo(
-                        &repo,
-                        application::GitSwitchRequest {
-                            rev,
-                            env,
-                            discard,
-                            dry_run,
-                        },
-                        &opts,
-                    )
-                    .await?;
-                emit(json_mode, &result, started, |result| {
+                let wait_secs = wait_approval.unwrap_or(0);
+                let mut opts = application::OperationOptions::cli(approval);
+                prewait_existing_approval(
+                    &app,
+                    &data_dir,
+                    opts.approval_id.as_deref(),
+                    wait_secs,
+                )
+                .await?;
+                let mut waited = false;
+                let result = loop {
+                    let request = application::GitSwitchRequest {
+                        rev: rev.clone(),
+                        env: env.clone(),
+                        discard,
+                        dry_run,
+                    };
+                    match app.switch_git_repo(&repo, request, &opts).await {
+                        Ok(result) => break result,
+                        Err(AppError::ConfirmationRequired {
+                            rule_id,
+                            reason,
+                            target,
+                            command: requested_command,
+                            approval_id,
+                            hosts: requested_hosts,
+                        }) => {
+                            let Some(id) = approval_id else {
+                                return Err(AppError::ConfirmationRequired {
+                                    rule_id,
+                                    reason,
+                                    target,
+                                    command: requested_command,
+                                    approval_id: None,
+                                    hosts: requested_hosts,
+                                }
+                                .into());
+                            };
+                            notify_desktop_approval(&data_dir, &id);
+                            if wait_secs > 0 && !waited {
+                                await_approval_decision(
+                                    &app,
+                                    &id,
+                                    wait_secs,
+                                    &rule_id,
+                                    &reason,
+                                    &target,
+                                    &requested_command,
+                                    &requested_hosts,
+                                )
+                                .await?;
+                                opts.approval_id = Some(id);
+                                waited = true;
+                                continue;
+                            }
+                            return Err(AppError::ConfirmationRequired {
+                                rule_id,
+                                reason,
+                                target,
+                                command: requested_command,
+                                approval_id: Some(id),
+                                hosts: requested_hosts,
+                            }
+                            .into());
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                };
+                emit(&result, started, |result| {
                     println!(
                         "{}: {} -> {} ({}{}){}{}",
                         result.repo_name,
@@ -1929,9 +2536,7 @@ async fn run_with_app(
                     host_tags,
                 };
                 let decision = app.check_policy(&input);
-                emit(
-                    json_mode,
-                    json!({ "input": &input, "decision": &decision }),
+                emit(json!({ "input": &input, "decision": &decision }),
                     started,
                     |_| match &decision {
                         PolicyDecision::Allow => println!("decision: allow"),
@@ -1947,9 +2552,7 @@ async fn run_with_app(
             PolicyCmd::List => {
                 let rules = app.policy_rules();
                 let operation_rules = app.policy_operation_rules();
-                emit(
-                    json_mode,
-                    json!({ "rules": &rules, "operation_rules": &operation_rules }),
+                emit(json!({ "rules": &rules, "operation_rules": &operation_rules }),
                     started,
                     |_| {
                         for rule in &rules {
@@ -1990,9 +2593,7 @@ async fn run_with_app(
                     }
                 };
                 app.vault_set(&key, &value).await?;
-                emit(
-                    json_mode,
-                    json!({ "key": key, "stored": true }),
+                emit(json!({ "key": key, "stored": true }),
                     started,
                     |_| println!("secret '{key}' stored"),
                 )?
@@ -2001,18 +2602,14 @@ async fn run_with_app(
                 let value = app.vault_get(&key).await?.ok_or_else(|| {
                     CliFailure::new("not_found", EXIT_ERROR, format!("secret '{key}' not found"))
                 })?;
-                emit(
-                    json_mode,
-                    json!({ "key": key, "value": value }),
+                emit(json!({ "key": key, "value": value }),
                     started,
                     |_| println!("{value}"),
                 )?
             }
             VaultCmd::Delete { key } => {
                 let removed = app.vault_delete(&key).await?;
-                emit(
-                    json_mode,
-                    json!({ "key": key, "removed": removed }),
+                emit(json!({ "key": key, "removed": removed }),
                     started,
                     |_| {
                         if removed {
@@ -2025,9 +2622,7 @@ async fn run_with_app(
             }
             VaultCmd::List => {
                 let keys = app.vault_list().await?;
-                emit(
-                    json_mode,
-                    json!({ "keys": &keys }),
+                emit(json!({ "keys": &keys }),
                     started,
                     |_| {
                         if keys.is_empty() {
@@ -2043,9 +2638,7 @@ async fn run_with_app(
         Commands::KnownHosts { command } => match command {
             KnownHostsCmd::List => {
                 let known = app.list_known_hosts().await?;
-                emit(
-                    json_mode,
-                    json!({ "known_hosts": &known }),
+                emit(json!({ "known_hosts": &known }),
                     started,
                     |_| {
                         if known.is_empty() {
@@ -2065,9 +2658,7 @@ async fn run_with_app(
             }
             KnownHostsCmd::Remove { host, port } => {
                 let removed = app.remove_known_host(&host, port).await?;
-                emit(
-                    json_mode,
-                    json!({ "host": host, "port": port, "removed": removed }),
+                emit(json!({ "host": host, "port": port, "removed": removed }),
                     started,
                     |_| {
                         if removed {
@@ -2077,70 +2668,6 @@ async fn run_with_app(
                         }
                     },
                 )?
-            }
-        },
-        Commands::Module { command } => match command {
-            ModuleCmd::List => {
-                let modules = app.list_modules();
-                emit(
-                    json_mode,
-                    json!({ "modules": &modules }),
-                    started,
-                    |_| {
-                        for module in &modules {
-                            println!("{} [{}] - {}", module.name, module.risk, module.description);
-                            for param in &module.params {
-                                println!(
-                                    "    --{} ({}{}) {}",
-                                    param.name,
-                                    if param.required { "required" } else { "optional" },
-                                    match &param.default {
-                                        Some(d) => format!(", default={d}"),
-                                        None => String::new(),
-                                    },
-                                    param.description
-                                );
-                            }
-                        }
-                    },
-                )?
-            }
-            ModuleCmd::Run {
-                name,
-                host,
-                params,
-                approval,
-                timeout,
-            } => {
-                let parsed: Value = serde_json::from_str(&params).map_err(|e| {
-                    CliFailure::new(
-                        "invalid_input",
-                        EXIT_INVALID_INPUT,
-                        format!("invalid --params JSON: {e}"),
-                    )
-                })?;
-                if !parsed.is_object() && !parsed.is_null() {
-                    return Err(CliFailure::new(
-                        "invalid_input",
-                        EXIT_INVALID_INPUT,
-                        "--params must be a JSON object",
-                    ));
-                }
-                let options = ExecOptions {
-                    approval_id: approval,
-                    timeout: if timeout == 0 {
-                        None
-                    } else {
-                        Some(Duration::from_secs(timeout))
-                    },
-                    actor: Some("cli".to_string()),
-                };
-                let result = app
-                    .run_module_with_options(&host, None, &name, parsed, options)
-                    .await?;
-                emit(json_mode, result, started, |result| {
-                    println!("{}", serde_json::to_string_pretty(result).unwrap_or_default());
-                })?
             }
         },
         Commands::Cloud { command } => match command {
@@ -2170,7 +2697,7 @@ async fn run_with_app(
                             regions,
                         })
                         .await?;
-                    emit(json_mode, &account, started, |account| {
+                    emit(&account, started, |account| {
                         println!(
                             "added cloud account '{}' provider={} ak={} id={} regions={}",
                             account.name,
@@ -2200,7 +2727,7 @@ async fn run_with_app(
                             },
                         )
                         .await?;
-                    emit(json_mode, &account, started, |account| {
+                    emit(&account, started, |account| {
                         println!(
                             "updated cloud account '{}' provider={} ak={} id={} regions={}",
                             account.name,
@@ -2217,9 +2744,7 @@ async fn run_with_app(
                 }
                 CloudAccountCmd::List => {
                     let accounts = app.list_cloud_accounts().await?;
-                    emit(
-                        json_mode,
-                        json!({ "accounts": &accounts }),
+                    emit(json!({ "accounts": &accounts }),
                         started,
                         |_| {
                             if accounts.is_empty() {
@@ -2240,7 +2765,7 @@ async fn run_with_app(
                 }
                 CloudAccountCmd::Remove { reference } => {
                     let removed = app.remove_cloud_account(&reference).await?;
-                    emit(json_mode, &removed, started, |account| {
+                    emit(&removed, started, |account| {
                         println!("removed cloud account '{}' ({})", account.name, account.id);
                     })?
                 }
@@ -2298,9 +2823,7 @@ async fn run_with_app(
                         })
                         .await?
                     };
-                    emit(
-                        json_mode,
-                        json!({ "message": message, "saved": saved }),
+                    emit(json!({ "message": message, "saved": saved }),
                         started,
                         |_| println!("{message}"),
                     )?
@@ -2310,9 +2833,7 @@ async fn run_with_app(
                 let results = app
                     .sync_cloud(account.as_deref(), period.as_deref())
                     .await?;
-                emit(
-                    json_mode,
-                    json!({ "results": &results }),
+                emit(json!({ "results": &results }),
                     started,
                     |_| {
                         if results.is_empty() {
@@ -2341,9 +2862,7 @@ async fn run_with_app(
             }
             CloudCmd::Instances { account } => {
                 let instances = app.list_cloud_instances(account.as_deref()).await?;
-                emit(
-                    json_mode,
-                    json!({ "instances": &instances }),
+                emit(json!({ "instances": &instances }),
                     started,
                     |_| {
                         if instances.is_empty() {
@@ -2376,7 +2895,7 @@ async fn run_with_app(
                 let record = app
                     .get_cloud_cost(&account, &period, refresh)
                     .await?;
-                emit(json_mode, &record, started, |record| {
+                emit(&record, started, |record| {
                     println!(
                         "{} {} total={} {} (fetched {})",
                         record.provider,
@@ -2411,7 +2930,7 @@ async fn run_with_app(
                             password,
                         })
                         .await?;
-                    emit(json_mode, &source, started, |source| {
+                    emit(&source, started, |source| {
                         println!(
                             "added registry source '{}' provider={} url={} auth={} id={}",
                             source.name,
@@ -2436,7 +2955,7 @@ async fn run_with_app(
                             },
                         )
                         .await?;
-                    emit(json_mode, &source, started, |source| {
+                    emit(&source, started, |source| {
                         println!(
                             "updated registry source '{}' provider={} url={} auth={} id={}",
                             source.name,
@@ -2449,9 +2968,7 @@ async fn run_with_app(
                 }
                 RegistrySourceCmd::List => {
                     let sources = app.list_registry_sources().await?;
-                    emit(
-                        json_mode,
-                        json!({ "sources": &sources }),
+                    emit(json!({ "sources": &sources }),
                         started,
                         |_| {
                             if sources.is_empty() {
@@ -2472,7 +2989,7 @@ async fn run_with_app(
                 }
                 RegistrySourceCmd::Remove { reference } => {
                     let removed = app.remove_registry_source(&reference).await?;
-                    emit(json_mode, &removed, started, |source| {
+                    emit(&removed, started, |source| {
                         println!("removed registry source '{}' ({})", source.name, source.id);
                     })?
                 }
@@ -2517,9 +3034,7 @@ async fn run_with_app(
                         })
                         .await?
                     };
-                    emit(
-                        json_mode,
-                        json!({ "message": message, "saved": saved }),
+                    emit(json!({ "message": message, "saved": saved }),
                         started,
                         |_| println!("{message}"),
                     )?
@@ -2527,9 +3042,7 @@ async fn run_with_app(
             },
             RegistryCmd::Sync { source } => {
                 let results = app.sync_registry(source.as_deref()).await?;
-                emit(
-                    json_mode,
-                    json!({ "results": &results }),
+                emit(json!({ "results": &results }),
                     started,
                     |_| {
                         if results.is_empty() {
@@ -2556,9 +3069,7 @@ async fn run_with_app(
             }
             RegistryCmd::Services { source } => {
                 let services = app.list_registry_services(source.as_deref()).await?;
-                emit(
-                    json_mode,
-                    json!({ "services": &services }),
+                emit(json!({ "services": &services }),
                     started,
                     |_| {
                         if services.is_empty() {
@@ -2580,9 +3091,7 @@ async fn run_with_app(
             }
             RegistryCmd::Instances { source } => {
                 let instances = app.list_registry_instances(source.as_deref()).await?;
-                emit(
-                    json_mode,
-                    json!({ "instances": &instances }),
+                emit(json!({ "instances": &instances }),
                     started,
                     |_| {
                         if instances.is_empty() {
@@ -2612,9 +3121,7 @@ async fn run_with_app(
                 let configs = app
                     .list_registry_configs(source.as_deref(), namespace.as_deref())
                     .await?;
-                emit(
-                    json_mode,
-                    json!({ "configs": &configs }),
+                emit(json!({ "configs": &configs }),
                     started,
                     |_| {
                         if configs.is_empty() {
@@ -2638,7 +3145,7 @@ async fn run_with_app(
         Commands::Architecture { command } => match command {
             ArchitectureCmd::Graph => {
                 let graph = app.get_architecture_graph().await?;
-                emit(json_mode, &graph, started, |graph| {
+                emit(&graph, started, |graph| {
                     let mut counts = std::collections::BTreeMap::new();
                     for node in &graph.nodes {
                         *counts.entry(node.kind.as_str()).or_insert(0usize) += 1;
@@ -2654,10 +3161,8 @@ async fn run_with_app(
                 })?
             }
             ArchitectureCmd::Runtime => {
-                let runtime = app.get_architecture_runtime().await?;
-                emit(
-                    json_mode,
-                    &runtime,
+                let runtime = app.clone().get_architecture_runtime().await?;
+                emit(&runtime,
                     started,
                     |runtime| {
                         println!(
@@ -2691,7 +3196,7 @@ async fn run_with_app(
                             secret,
                         })
                         .await?;
-                    emit(json_mode, &channel, started, |channel| {
+                    emit(&channel, started, |channel| {
                         println!(
                             "added channel '{}' kind={} url={} has_secret={} id={}",
                             channel.name,
@@ -2704,9 +3209,7 @@ async fn run_with_app(
                 }
                 AlertChannelCmd::List => {
                     let channels = app.list_notification_channels().await?;
-                    emit(
-                        json_mode,
-                        json!({ "channels": &channels }),
+                    emit(json!({ "channels": &channels }),
                         started,
                         |_| {
                             if channels.is_empty() {
@@ -2727,7 +3230,7 @@ async fn run_with_app(
                 }
                 AlertChannelCmd::Remove { reference } => {
                     let removed = app.remove_notification_channel(&reference).await?;
-                    emit(json_mode, &removed, started, |channel| {
+                    emit(&removed, started, |channel| {
                         println!("removed channel '{}' ({})", channel.name, channel.id);
                     })?
                 }
@@ -2749,7 +3252,7 @@ async fn run_with_app(
                             enabled: if disabled { Some(false) } else { None },
                         })
                         .await?;
-                    emit(json_mode, &rule, started, |rule| {
+                    emit(&rule, started, |rule| {
                         println!(
                             "added rule '{}' events=[{}] channels={} cooldown={}s enabled={} id={}",
                             rule.name,
@@ -2771,9 +3274,7 @@ async fn run_with_app(
                 }
                 AlertRuleCmd::List => {
                     let rules = app.list_alert_rules().await?;
-                    emit(
-                        json_mode,
-                        json!({ "rules": &rules }),
+                    emit(json!({ "rules": &rules }),
                         started,
                         |_| {
                             if rules.is_empty() {
@@ -2799,7 +3300,7 @@ async fn run_with_app(
                 }
                 AlertRuleCmd::Remove { reference } => {
                     let removed = app.remove_alert_rule(&reference).await?;
-                    emit(json_mode, &removed, started, |rule| {
+                    emit(&removed, started, |rule| {
                         println!("removed rule '{}' ({})", rule.name, rule.id);
                     })?
                 }
@@ -2809,7 +3310,7 @@ async fn run_with_app(
                     let record = app
                         .test_notification_channel(&channel, message.as_deref())
                         .await?;
-                    emit(json_mode, &record, started, |record| {
+                    emit(&record, started, |record| {
                         println!("channel test: {}", record.title);
                         for delivery in &record.deliveries {
                             println!(
@@ -2823,7 +3324,7 @@ async fn run_with_app(
                     })?
                 } else {
                     let result = app.send_test_alert(message.as_deref()).await?;
-                    emit(json_mode, &result, started, |result| {
+                    emit(&result, started, |result| {
                         println!(
                             "test alert: matched_rules={} suppressed={} alerts={}",
                             result.matched_rules,
@@ -2846,9 +3347,7 @@ async fn run_with_app(
             }
             AlertCmd::History { limit } => {
                 let alerts = app.list_alerts(limit).await?;
-                emit(
-                    json_mode,
-                    json!({ "alerts": &alerts }),
+                emit(json!({ "alerts": &alerts }),
                     started,
                     |_| {
                         if alerts.is_empty() {
@@ -2880,114 +3379,45 @@ async fn run_with_app(
             let registry_sources = app.list_registry_sources().await?;
             let alert_rules = app.list_alert_rules().await?;
             let pending = app.pending_approvals().await?;
-            let rules = app.policy_rules();
-            let operation_rules = app.policy_operation_rules();
-            let jenkins_servers = app.list_jenkins_servers().await?;
             let jenkins_jobs = app.list_jenkins_jobs(None, None, None).await?;
             let git_repos = app.list_git_repos().await?;
-            let agent = agent::user_status();
             let resolved_data_dir = data_dir
                 .clone()
                 .or_else(|| bootstrap::default_data_dir().ok())
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let host_items: Vec<Value> = hosts
-                .iter()
-                .map(|host| {
-                    json!({
-                        "id": host.id,
-                        "name": host.name,
-                        "address": host.address,
-                        "port": host.port,
-                        "username": host.username,
-                        "tags": host.tags,
-                        "managed_by": host.managed_by,
-                    })
-                })
-                .collect();
-            let pending_items: Vec<Value> = pending
-                .iter()
-                .map(|item| {
-                    json!({
-                        "id": item.id,
-                        "kind": item.kind,
-                        "target": item.target,
-                        "rule_id": item.rule_id,
-                        "reason": item.reason,
-                        "created_at": item.created_at,
-                        "expires_at": item.expires_at,
-                    })
-                })
-                .collect();
-            let context = json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "agent_doc_version": agent::AGENT_DOC_VERSION,
-                "data_dir": resolved_data_dir.clone(),
-                "hosts": host_items,
-                "counts": {
-                    "hosts": hosts.len(),
-                    "cloud_accounts": cloud_accounts.len(),
-                    "registry_sources": registry_sources.len(),
-                    "alert_rules": alert_rules.len(),
-                    "policy_rules": rules.len(),
-                    "operation_rules": operation_rules.len(),
-                    "pending_approvals": pending.len(),
-                    "jenkins_servers": jenkins_servers.len(),
-                    "jenkins_jobs": jenkins_jobs.len(),
-                    "git_repos": git_repos.len(),
-                },
-                "jenkins_servers": jenkins_servers
-                    .iter()
-                    .map(|server| json!({ "id": server.id, "name": server.name, "url": server.url }))
-                    .collect::<Vec<_>>(),
-                "git_repos": git_repos
-                    .iter()
-                    .map(|repo| json!({ "name": repo.name, "path": repo.path, "service": repo.service, "remote": repo.remote }))
-                    .collect::<Vec<_>>(),
-                "pending_approvals": pending_items,
-                "agent": agent,
-                "notes": [
-                    "Credentials are never included in this response.",
-                    "Use `mediterranean manifest` and `mediterranean guide <topic>` for command details."
-                ],
-            });
-            emit(json_mode, &context, started, |ctx| {
+            println!(
+                "Mediterranean CLI v{} (agent doc v{})  data_dir: {}",
+                env!("CARGO_PKG_VERSION"),
+                agent::AGENT_DOC_VERSION,
+                resolved_data_dir
+            );
+            println!(
+                "hosts: {}  cloud_accounts: {}  registry_sources: {}  alert_rules: {}  jenkins_jobs: {}  git_repos: {}  pending_approvals: {}",
+                hosts.len(),
+                cloud_accounts.len(),
+                registry_sources.len(),
+                alert_rules.len(),
+                jenkins_jobs.len(),
+                git_repos.len(),
+                pending.len()
+            );
+            for host in &hosts {
                 println!(
-                    "Mediterranean CLI v{} (agent doc v{})  data_dir: {}",
-                    env!("CARGO_PKG_VERSION"),
-                    agent::AGENT_DOC_VERSION,
-                    resolved_data_dir
+                    "  {}  {}@{}:{}  [{}]{}",
+                    host.name,
+                    host.username,
+                    host.address,
+                    host.port,
+                    host.tags.join(","),
+                    if host.is_cloud_managed() { "  [cloud-managed]" } else { "" }
                 );
-                println!(
-                    "hosts: {}  cloud_accounts: {}  registry_sources: {}  alert_rules: {}  jenkins_jobs: {}  git_repos: {}  pending_approvals: {}",
-                    hosts.len(),
-                    cloud_accounts.len(),
-                    registry_sources.len(),
-                    alert_rules.len(),
-                    jenkins_jobs.len(),
-                    git_repos.len(),
-                    pending.len()
-                );
-                for host in &hosts {
-                    println!(
-                        "  {}  {}@{}:{}  [{}]{}",
-                        host.name,
-                        host.username,
-                        host.address,
-                        host.port,
-                        host.tags.join(","),
-                        if host.is_cloud_managed() { "  [cloud-managed]" } else { "" }
-                    );
-                }
-                let _ = ctx;
-            })?
+            }
         }
         Commands::Approval { command } => match command {
             ApprovalCmd::List { pending, limit } => {
                 let approvals = app.list_approvals(pending, limit).await?;
-                emit(
-                    json_mode,
-                    json!({ "approvals": &approvals }),
+                emit(json!({ "approvals": &approvals }),
                     started,
                     |_| {
                         if approvals.is_empty() {
@@ -3006,18 +3436,16 @@ async fn run_with_app(
                 )?
             }
             ApprovalCmd::Approve { id } => {
-                decide_approval_interactive(&app, &id, true, json_mode, started).await?
+                decide_approval_interactive(&app, &id, true, started).await?
             }
             ApprovalCmd::Deny { id } => {
-                decide_approval_interactive(&app, &id, false, json_mode, started).await?
+                decide_approval_interactive(&app, &id, false, started).await?
             }
         },
         Commands::Activity { command } => match command {
             ActivityCmd::List { limit } => {
                 let records = app.list_activity(limit).await?;
-                emit(
-                    json_mode,
-                    json!({ "activity": &records }),
+                emit(json!({ "activity": &records }),
                     started,
                     |_| {
                         if records.is_empty() {
@@ -3049,31 +3477,12 @@ async fn run_with_app(
     Ok(())
 }
 
-fn handle_guide(
-    topic: Option<String>,
-    json_mode: bool,
-    started: Instant,
-) -> Result<(), CliFailure> {
+fn handle_guide(topic: Option<String>, _started: Instant) -> Result<(), CliFailure> {
     match topic {
         None => {
-            let topics: Vec<Value> = guide::topics()
-                .iter()
-                .map(|item| json!({ "topic": item.name, "summary": item.summary }))
-                .collect();
-            if json_mode {
-                let data = json!({
-                    "topics": topics,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "agent_doc_version": agent::AGENT_DOC_VERSION,
-                });
-                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
-                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
-                println!("{text}");
-            } else {
-                println!("可用主题（mediterranean guide <topic>）：");
-                for item in guide::topics() {
-                    println!("  {:<10} {}", item.name, item.summary);
-                }
+            println!("可用主题（mediterranean guide <topic>）：");
+            for item in guide::topics() {
+                println!("  {:<10} {}", item.name, item.summary);
             }
             Ok(())
         }
@@ -3086,48 +3495,34 @@ fn handle_guide(
                 )
                 .with_hint(format!("可用主题：{}", guide::topic_names().join(", ")))
             })?;
-            if json_mode {
-                let data = json!({
-                    "topic": topic,
-                    "content": content,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "agent_doc_version": agent::AGENT_DOC_VERSION,
-                });
-                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
-                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
-                println!("{text}");
-            } else {
-                print!("{content}");
-                if !content.ends_with('\n') {
-                    println!();
-                }
+            print!("{content}");
+            if !content.ends_with('\n') {
+                println!();
             }
             Ok(())
         }
     }
 }
 
-fn handle_agent(
-    command: AgentCmd,
-    json_mode: bool,
-    started: Instant,
-) -> Result<(), CliFailure> {
+fn handle_agent(command: AgentCmd, started: Instant) -> Result<(), CliFailure> {
     match command {
         AgentCmd::Install(args) => {
             let scope = agent::Scope::parse(&args.scope).map_err(|e| {
                 CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
                     .with_hint("--scope 可选：user, project")
             })?;
-            let target = match args.target.as_deref() {
-                Some(value) => Some(agent::Target::parse(value).map_err(|e| {
-                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
-                        .with_hint(format!("--target 可选：{}", agent::Target::ALL.join(", ")))
+            let targets = match args.target.as_deref() {
+                Some(value) => Some(agent::parse_targets(value).map_err(|e| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e).with_hint(format!(
+                        "--target 可选：{} 或逗号列表 / all",
+                        agent::Target::ALL.join(", ")
+                    ))
                 })?),
                 None => None,
             };
             let result = agent::install_cli(
                 args.install_dir.as_deref(),
-                target,
+                targets.as_deref(),
                 scope,
                 args.root.as_deref(),
                 args.skip_path,
@@ -3137,7 +3532,7 @@ fn handle_agent(
                 CliFailure::new("internal_error", EXIT_ERROR, e)
                     .with_hint("确认安装目录可写、没有正在占用 CLI 的进程后重试")
             })?;
-            emit(json_mode, &result, started, |result| {
+            emit(&result, started, |result| {
                 match result.binary_action.as_str() {
                     "copied" => println!(
                         "installed CLI v{} to {}",
@@ -3188,20 +3583,22 @@ fn handle_agent(
                 CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
                     .with_hint("--scope 可选：user, project")
             })?;
-            let target = match args.target.as_deref() {
-                Some(value) => agent::Target::parse(value).map_err(|e| {
-                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
-                        .with_hint(format!("--target 可选：{}", agent::Target::ALL.join(", ")))
+            let targets = match args.target.as_deref() {
+                Some(value) => agent::parse_targets(value).map_err(|e| {
+                    CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e).with_hint(format!(
+                        "--target 可选：{} 或逗号列表 / all",
+                        agent::Target::ALL.join(", ")
+                    ))
                 })?,
                 None => {
                     let root = agent::resolve_root(scope, args.root.as_deref())
                         .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
-                    agent::Target::detect(&root)
+                    agent::Target::detect_all(&root)
                 }
             };
-            let result = agent::setup(target, scope, args.root.as_deref(), args.dry_run)
+            let result = agent::setup_targets(&targets, scope, args.root.as_deref(), args.dry_run)
                 .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
-            emit(json_mode, &result, started, |result| {
+            emit(&result, started, |result| {
                 println!(
                     "{} agent files (target={}, scope={}, root={}){}",
                     if result.dry_run { "Would write" } else { "Wrote" },
@@ -3222,8 +3619,8 @@ fn handle_agent(
             })?
         }
         AgentCmd::Check(args) => {
-            let target = match args.target.as_deref() {
-                Some(value) => Some(agent::Target::parse(value).map_err(|e| {
+            let targets = match args.target.as_deref() {
+                Some(value) => Some(agent::parse_targets(value).map_err(|e| {
                     CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
                 })?),
                 None => None,
@@ -3232,9 +3629,9 @@ fn handle_agent(
                 CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e)
                     .with_hint("--scope 可选：user, project")
             })?;
-            let result = agent::check(target, scope, args.root.as_deref())
+            let result = agent::check_targets(targets.as_deref(), scope, args.root.as_deref())
                 .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
-            emit(json_mode, &result, started, |result| {
+            emit(&result, started, |result| {
                 println!(
                     "installed: {}  stale: {}  cli_changed: {}  cli: {}  agent_doc: {}  on_path: {}",
                     result.installed,
@@ -3247,45 +3644,24 @@ fn handle_agent(
                 if result.stale {
                     println!("run: {}", result.command);
                 }
+                if let Some(hint) = &result.on_path_hint {
+                    println!("path hint: {hint}");
+                }
             })?
         }
         AgentCmd::Print { kind } => {
             let content = agent::print_kind(&kind)
                 .map_err(|e| CliFailure::new("invalid_input", EXIT_INVALID_INPUT, e))?;
-            if json_mode {
-                let data = json!({
-                    "kind": kind,
-                    "content": content,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "agent_doc_version": agent::AGENT_DOC_VERSION,
-                });
-                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
-                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
-                println!("{text}");
-            } else {
-                print!("{content}");
-                if !content.ends_with('\n') {
-                    println!();
-                }
+            print!("{content}");
+            if !content.ends_with('\n') {
+                println!();
             }
         }
         AgentCmd::Bootstrap => {
             let content = agent::bootstrap_md();
-            if json_mode {
-                let data = json!({
-                    "kind": "bootstrap",
-                    "content": content,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "agent_doc_version": agent::AGENT_DOC_VERSION,
-                });
-                let text = serde_json::to_string_pretty(&envelope_ok(&data, started))
-                    .map_err(|e| CliFailure::new("internal_error", EXIT_ERROR, e.to_string()))?;
-                println!("{text}");
-            } else {
-                print!("{content}");
-                if !content.ends_with('\n') {
-                    println!();
-                }
+            print!("{content}");
+            if !content.ends_with('\n') {
+                println!();
             }
         }
     }
@@ -3296,7 +3672,6 @@ async fn decide_approval_interactive(
     app: &Arc<application::App>,
     id: &str,
     approve: bool,
-    json_mode: bool,
     started: Instant,
 ) -> Result<(), CliFailure> {
     if !std::io::stdin().is_terminal() {
@@ -3349,8 +3724,27 @@ async fn decide_approval_interactive(
     } else {
         app.deny_approval(id, "tty").await?
     };
-    emit(json_mode, &updated, started, |request| {
+    emit(&updated, started, |request| {
         println!("approval {} is now {}", request.id, request.status);
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_matching_and_remote_exit_normalization() {
+        assert!(glob_match("prod-*", "prod-01"));
+        assert!(glob_match("prod-0?", "prod-01"));
+        assert!(glob_match("*", "anything"));
+        assert!(glob_match("a*b*c", "axbyc"));
+        assert!(!glob_match("prod-*", "test-01"));
+        assert!(!glob_match("prod-0?", "prod-010"));
+        assert_eq!(normalize_remote_exit(0), 0);
+        assert_eq!(normalize_remote_exit(2), 2);
+        assert_eq!(normalize_remote_exit(300), 255);
+        assert_eq!(normalize_remote_exit(-1), 1);
+    }
 }

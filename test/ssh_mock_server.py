@@ -90,7 +90,17 @@ class MockServer(paramiko.ServerInterface):
             channel.send_exit_status(code)
             channel.close()
             return
-        if cmd == "whoami":
+        if cmd.startswith("bash --noprofile --norc -o pipefail -c "):
+            inner = cmd[len("bash --noprofile --norc -o pipefail -c "):]
+            if "missingcmd" in inner:
+                out, err, code = "", "bash: line 1: missingcmd: command not found\n", 127
+            elif "failpipeline" in inner:
+                out, err, code = "ok\n", "pipeline-error\n", 2
+            elif "wantmissingbash" in inner:
+                out, err, code = "", "sh: bash: not found\n", 127
+            else:
+                out, err = f"pipefail: {inner}\n", ""
+        elif cmd == "whoami":
             out, err = "root\n", ""
         elif cmd.startswith("echo "):
             out, err = cmd[5:] + "\n", ""

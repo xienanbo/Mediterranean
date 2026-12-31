@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-pub const AGENT_DOC_VERSION: &str = "2";
+pub const AGENT_DOC_VERSION: &str = "6";
 
 const SKILL_TEMPLATE: &str = include_str!("../templates/agent/skill.md");
 const RULES_TEMPLATE: &str = include_str!("../templates/agent/rules.md");
@@ -53,18 +53,81 @@ impl Target {
         }
     }
 
-    /// Pick a target from the directories that already exist under `root`.
+    /// Pick the first matching target (kept for callers that only need one).
+    #[allow(dead_code)]
     pub fn detect(root: &Path) -> Self {
+        Target::detect_all(root)[0]
+    }
+
+    /// All AI clients present under `root`; falls back to `generic` when none.
+    pub fn detect_all(root: &Path) -> Vec<Target> {
+        let mut targets = Vec::new();
         if root.join(".claude").is_dir() {
-            Target::Claude
-        } else if root.join(".cursor").is_dir() {
-            Target::Cursor
-        } else if root.join(".codex").is_dir() {
-            Target::Codex
+            targets.push(Target::Claude);
+        }
+        if root.join(".cursor").is_dir() {
+            targets.push(Target::Cursor);
+        }
+        if root.join(".codex").is_dir() {
+            targets.push(Target::Codex);
+        }
+        if targets.is_empty() {
+            targets.push(Target::Generic);
+        }
+        targets
+    }
+}
+
+fn push_unique_target(list: &mut Vec<Target>, target: Target) {
+    if !list.contains(&target) {
+        list.push(target);
+    }
+}
+
+/// Parse `--target`: one target, a comma-separated list, or `all`.
+pub fn parse_targets(value: &str) -> Result<Vec<Target>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "target must be one or more of: {}, all",
+            Target::ALL.join(", ")
+        ));
+    }
+    let mut targets = Vec::new();
+    for part in trimmed.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("all") {
+            for target in [
+                Target::Claude,
+                Target::Cursor,
+                Target::Codex,
+                Target::Generic,
+            ] {
+                push_unique_target(&mut targets, target);
+            }
         } else {
-            Target::Generic
+            let target = Target::parse(name)?;
+            push_unique_target(&mut targets, target);
         }
     }
+    if targets.is_empty() {
+        return Err(format!(
+            "target must be one or more of: {}, all",
+            Target::ALL.join(", ")
+        ));
+    }
+    Ok(targets)
+}
+
+fn targets_label(targets: &[Target]) -> String {
+    targets
+        .iter()
+        .map(|target| target.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +204,9 @@ pub struct AgentCheckResult {
     pub on_path: bool,
     /// The binary found on PATH, when any.
     pub on_path_binary: Option<String>,
+    /// Actionable hint when `on_path` is false (e.g. PATH already written to
+    /// the user registry but this terminal has not picked it up).
+    pub on_path_hint: Option<String>,
 }
 
 /// First `mediterranean` executable found in PATH.
@@ -240,7 +306,7 @@ fn skill_block() -> String {
 }
 
 fn claude_skill_doc() -> String {
-    let description = "Use the Mediterranean ops workbench CLI (`mediterranean`) to inspect and operate configured SSH hosts, run built-in modules, and query cloud, Nacos registry and alert data. Use when the user asks about servers, logs, services, cloud resources, architecture, or alerts managed by Mediterranean.";
+    let description = "Use the Mediterranean CLI (`mediterranean`) to run native Linux commands on configured SSH hosts (single or batch), with native stdout/stderr and exit codes. Use when the user asks to inspect or operate servers managed by Mediterranean.";
     format!(
         "---\nname: mediterranean-ops\ndescription: {description}\n---\n\n{}\n",
         skill_md().trim_end()
@@ -315,12 +381,6 @@ fn plan_target_files(
     let mut files = Vec::new();
     let agent_dir = agent_dir(root);
 
-    files.push(PlannedFile {
-        path: agent_dir.join("memory.md"),
-        desired: memory_md(),
-        note: "memory pointer (facts are fetched live via `mediterranean context`)".to_string(),
-    });
-
     match target {
         Target::Claude => {
             files.push(PlannedFile {
@@ -376,14 +436,43 @@ fn plan_target_files(
     files
 }
 
+fn plan_targets(targets: &[Target], scope: Scope, root: &Path) -> Vec<PlannedFile> {
+    let mut files = vec![PlannedFile {
+        path: agent_dir(root).join("memory.md"),
+        desired: memory_md(),
+        note: "memory pointer (facts are fetched via `mediterranean hosts`/`exec`)".to_string(),
+    }];
+    for target in targets {
+        files.extend(plan_target_files(*target, scope, root));
+    }
+    files
+}
+
+#[allow(dead_code)]
 pub fn setup(
     target: Target,
     scope: Scope,
     root_override: Option<&Path>,
     dry_run: bool,
 ) -> Result<AgentSetupResult, String> {
+    setup_targets(&[target], scope, root_override, dry_run)
+}
+
+pub fn setup_targets(
+    targets: &[Target],
+    scope: Scope,
+    root_override: Option<&Path>,
+    dry_run: bool,
+) -> Result<AgentSetupResult, String> {
+    let mut unique: Vec<Target> = Vec::new();
+    for target in targets {
+        push_unique_target(&mut unique, *target);
+    }
+    if unique.is_empty() {
+        return Err("at least one target is required".to_string());
+    }
     let root = resolve_root(scope, root_override)?;
-    let planned = plan_target_files(target, scope, &root);
+    let planned = plan_targets(&unique, scope, &root);
     let mut actions = Vec::new();
     let mut written_paths = Vec::new();
     for file in planned {
@@ -415,7 +504,7 @@ pub fn setup(
         let state = AgentState {
             cli_version: CLI_VERSION.to_string(),
             agent_doc_version: AGENT_DOC_VERSION.to_string(),
-            target: target.as_str().to_string(),
+            target: targets_label(&unique),
             scope: scope.as_str().to_string(),
             installed_at: chrono::Utc::now().to_rfc3339(),
             files: written_paths,
@@ -431,7 +520,7 @@ pub fn setup(
     }
 
     Ok(AgentSetupResult {
-        target: target.as_str().to_string(),
+        target: targets_label(&unique),
         scope: scope.as_str().to_string(),
         root: root.to_string_lossy().into_owned(),
         dry_run,
@@ -442,8 +531,18 @@ pub fn setup(
     })
 }
 
+#[allow(dead_code)]
 pub fn check(
     target: Option<Target>,
+    scope: Scope,
+    root_override: Option<&Path>,
+) -> Result<AgentCheckResult, String> {
+    let targets = target.map(|target| vec![target]);
+    check_targets(targets.as_deref(), scope, root_override)
+}
+
+pub fn check_targets(
+    targets: Option<&[Target]>,
     scope: Scope,
     root_override: Option<&Path>,
 ) -> Result<AgentCheckResult, String> {
@@ -468,24 +567,48 @@ pub fn check(
         Some(s) => s.agent_doc_version != AGENT_DOC_VERSION,
         None => true,
     };
-    let target_mismatch = match (&state, target) {
-        (Some(s), Some(t)) => s.target != t.as_str(),
-        _ => false,
+    let state_targets: Vec<String> = state
+        .as_ref()
+        .map(|s| {
+            s.target
+                .split(',')
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let detected = Target::detect_all(&root);
+    let expected: Vec<Target> = match targets {
+        Some(list) => list.to_vec(),
+        None => detected.clone(),
     };
+    let target_mismatch = expected
+        .iter()
+        .any(|target| !state_targets.iter().any(|item| item == target.as_str()));
     let stale = !installed || doc_mismatch || target_mismatch || !missing_files.is_empty();
     let cli_changed = state
         .as_ref()
         .map(|s| s.cli_version != CLI_VERSION)
         .unwrap_or(false);
-    let command_target = target
-        .map(Target::as_str)
-        .or_else(|| state.as_ref().map(|s| s.target.as_str()))
-        .unwrap_or("generic");
+    let command_target = match targets {
+        Some(list) => targets_label(list),
+        None => {
+            if target_mismatch {
+                targets_label(&detected)
+            } else if let Some(state) = &state {
+                state.target.clone()
+            } else {
+                targets_label(&detected)
+            }
+        }
+    };
     let command = format!(
         "mediterranean agent setup --target {command_target} --scope {}",
         scope.as_str()
     );
     let on_path_binary = find_on_path();
+    let on_path = on_path_binary.is_some();
+    let on_path_hint = if on_path { None } else { Some(path_hint()) };
     Ok(AgentCheckResult {
         cli_version: CLI_VERSION.to_string(),
         agent_doc_version: AGENT_DOC_VERSION.to_string(),
@@ -495,14 +618,47 @@ pub fn check(
         missing_files,
         state,
         command,
-        on_path: on_path_binary.is_some(),
+        on_path,
         on_path_binary: on_path_binary.map(|p| p.to_string_lossy().into_owned()),
+        on_path_hint,
     })
 }
 
-/// Per-user agent state check used by `context`.
-pub fn user_status() -> Option<AgentCheckResult> {
-    check(None, Scope::User, None).ok()
+fn path_hint() -> String {
+    match default_install_dir() {
+        Ok(dir) => {
+            let exe = dir.join(cli_binary_name());
+            match user_path_contains(&dir) {
+                Some(true) => format!(
+                    "`{}` is already in the user PATH registry, but this terminal/process has not picked it up yet. Reopen the terminal/AI client, or run `{}` directly.",
+                    dir.display(),
+                    exe.display()
+                ),
+                _ => format!(
+                    "`{}` is not on PATH. Reopen the terminal after installation, run `{}` directly, or re-run `mediterranean agent install --scope user`.",
+                    dir.display(),
+                    exe.display()
+                ),
+            }
+        }
+        Err(_) => "`mediterranean` is not on PATH; reopen the terminal or run it via its full path."
+            .to_string(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn user_path_contains(dir: &Path) -> Option<bool> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let env = hkcu.open_subkey_with_flags("Environment", KEY_READ).ok()?;
+    let current: String = env.get_value("Path").ok()?;
+    Some(path_contains(&current, &dir.to_string_lossy()))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn user_path_contains(_dir: &Path) -> Option<bool> {
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -783,17 +939,16 @@ fn ensure_user_path(_dir: &Path) -> Result<(bool, bool), String> {
     Ok((false, false))
 }
 
-fn setup_args(target: Option<Target>, scope: Scope, root: Option<&Path>) -> Vec<String> {
+fn setup_args(targets: Option<&[Target]>, scope: Scope, root: Option<&Path>) -> Vec<String> {
     let mut args = vec![
-        "--json".to_string(),
         "agent".to_string(),
         "setup".to_string(),
         "--scope".to_string(),
         scope.as_str().to_string(),
     ];
-    if let Some(target) = target {
+    if let Some(targets) = targets {
         args.push("--target".to_string());
-        args.push(target.as_str().to_string());
+        args.push(targets_label(targets));
     }
     if let Some(root) = root {
         args.push("--root".to_string());
@@ -807,7 +962,7 @@ fn setup_args(target: Option<Target>, scope: Scope, root: Option<&Path>) -> Vec<
 /// AI-agent files. Idempotent: repeated runs only rewrite what changed.
 pub fn install_cli(
     install_dir: Option<&Path>,
-    target: Option<Target>,
+    targets: Option<&[Target]>,
     scope: Scope,
     root_override: Option<&Path>,
     skip_path: bool,
@@ -864,7 +1019,7 @@ pub fn install_cli(
     } else if binary_action == "kept_newer" {
         // Keep the newer standalone CLI and configure agent docs with it so
         // injected files match its template/version.
-        let args = setup_args(target, scope, root_override);
+        let args = setup_args(targets, scope, root_override);
         let output = run_hidden_output(&dest, &args)?;
         if !output.status.success() {
             return Err(format!(
@@ -873,27 +1028,28 @@ pub fn install_cli(
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        if let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
-            if let Some(data) = envelope.get("data").cloned() {
-                setup_result = serde_json::from_value::<AgentSetupResult>(data).ok();
-            }
-        }
+        let _ = &output.stdout;
         setup_action = "performed".to_string();
     } else {
-        let needs_setup = match target {
+        let needs_setup = match targets {
             Some(_) => true,
             None => {
-                let state = check(None, scope, root_override)?;
+                let state = check_targets(None, scope, root_override)?;
                 !state.installed || state.stale || state.cli_changed
             }
         };
         if needs_setup {
             let root = resolve_root(scope, root_override)?;
-            let resolved_target = match target {
-                Some(target) => target,
-                None => Target::detect(&root),
+            let resolved_targets: Vec<Target> = match targets {
+                Some(list) => list.to_vec(),
+                None => Target::detect_all(&root),
             };
-            setup_result = Some(setup(resolved_target, scope, root_override, false)?);
+            setup_result = Some(setup_targets(
+                &resolved_targets,
+                scope,
+                root_override,
+                false,
+            )?);
             setup_action = "performed".to_string();
         } else {
             setup_action = "up_to_date".to_string();
@@ -1051,5 +1207,60 @@ mod tests {
         assert_eq!(append_path_entry("", r"C:\a"), r"C:\a");
         assert_eq!(append_path_entry(r"C:\a;", r"C:\b"), r"C:\a;C:\b");
         assert_eq!(append_path_entry(r"C:\a", r"C:\b"), r"C:\a;C:\b");
+    }
+
+    #[test]
+    fn detect_all_and_parse_targets() {
+        let root = temp_root("detect-all");
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::create_dir_all(root.join(".cursor")).unwrap();
+        assert_eq!(Target::detect_all(&root), vec![Target::Claude, Target::Cursor]);
+        let empty = temp_root("detect-all-empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(Target::detect_all(&empty), vec![Target::Generic]);
+        assert_eq!(
+            parse_targets("claude,cursor").unwrap(),
+            vec![Target::Claude, Target::Cursor]
+        );
+        assert_eq!(
+            parse_targets("all").unwrap(),
+            vec![Target::Claude, Target::Cursor, Target::Codex, Target::Generic]
+        );
+        assert!(parse_targets("nope").is_err());
+        assert!(parse_targets("").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn multi_target_setup_configures_all_detected_clients() {
+        let root = temp_root("multi");
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::create_dir_all(root.join(".cursor")).unwrap();
+        let targets = Target::detect_all(&root);
+        let result = setup_targets(&targets, Scope::Project, Some(&root), false).unwrap();
+        assert_eq!(result.target, "claude,cursor");
+        assert!(result.files.iter().any(|f| f.path.ends_with("SKILL.md")));
+        assert!(result
+            .files
+            .iter()
+            .any(|f| f.path.ends_with("mediterranean-ops.mdc")));
+        let fresh = check_targets(None, Scope::Project, Some(&root)).unwrap();
+        assert!(fresh.installed && !fresh.stale, "{fresh:?}");
+        std::fs::create_dir_all(root.join(".codex")).unwrap();
+        let new_client = check_targets(None, Scope::Project, Some(&root)).unwrap();
+        assert!(new_client.stale);
+        assert!(new_client.command.contains("claude,cursor,codex"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skill_template_is_native_and_compact() {
+        let skill = skill_md();
+        assert!(skill.contains("mediterranean exec <主机>"));
+        assert!(skill.contains("==>"));
+        assert!(skill.contains("mediterranean hosts"));
+        assert!(!skill.contains("始终加 `--json`"));
+        assert!(skill.len() < 2500, "skill too long: {}", skill.len());
     }
 }

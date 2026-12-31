@@ -1,5 +1,11 @@
 import { useEffect, useRef } from "react";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
+import {
+  closeSession,
+  openShell,
+  resizeSession,
+  writeSession,
+} from "../api/terminal";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -78,7 +84,7 @@ export function TerminalPane({
 
     term.onData((data) => {
       if (sessionId) {
-        invoke("write_session", { sessionId, data }).catch(() => {});
+        writeSession(sessionId, data).catch(() => {});
       } else {
         pendingInput.push(data);
       }
@@ -86,7 +92,7 @@ export function TerminalPane({
 
     term.onResize(({ cols, rows }) => {
       if (sessionId) {
-        invoke("resize_session", { sessionId, cols, rows }).catch(() => {});
+        resizeSession(sessionId, cols, rows).catch(() => {});
       }
     });
 
@@ -110,7 +116,7 @@ export function TerminalPane({
       `\x1b[36m正在连接 ${host.username}@${host.address}:${host.port} …\x1b[0m`,
     );
 
-    invoke<string>("open_shell", {
+    openShell({
       hostId: host.id,
       cols: term.cols,
       rows: term.rows,
@@ -118,14 +124,14 @@ export function TerminalPane({
     })
       .then((id) => {
         if (disposed) {
-          invoke("close_session", { sessionId: id }).catch(() => {});
+          closeSession(id).catch(() => {});
           return;
         }
         sessionId = id;
         sessionRef.current = id;
         onSessionIdRef.current?.(id);
         for (const d of pendingInput.splice(0)) {
-          invoke("write_session", { sessionId: id, data: d }).catch(() => {});
+          writeSession(id, d).catch(() => {});
         }
       })
       .catch((err) => {
@@ -141,7 +147,7 @@ export function TerminalPane({
       window.removeEventListener("resize", scheduleFit);
       const id = sessionRef.current;
       if (id) {
-        invoke("close_session", { sessionId: id }).catch(() => {});
+        closeSession(id).catch(() => {});
         sessionRef.current = null;
       }
       fitRef.current = null;
@@ -162,11 +168,7 @@ export function TerminalPane({
         fit.fit();
         const id = sessionRef.current;
         if (id) {
-          invoke("resize_session", {
-            sessionId: id,
-            cols: term.cols,
-            rows: term.rows,
-          }).catch(() => {});
+          resizeSession(id, term.cols, term.rows).catch(() => {});
         }
         term.focus();
       } catch {

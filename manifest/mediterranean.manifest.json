@@ -1,5 +1,5 @@
 {
-  "agent_doc_version": "2",
+  "agent_doc_version": "6",
   "commands": [
     {
       "args": [],
@@ -141,8 +141,8 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "printf '%s' \"$PASS\" | mediterranean --json host add --name web-1 --address 10.0.0.1 --port 22 --username root --password-stdin --tags prod,web",
-            "mediterranean --json host add --name web-1 --address 10.0.0.1 --username root --identity-file ~/.ssh/id_ed25519"
+            "printf '%s' \"$PASS\" | mediterranean host add --name web-1 --address 10.0.0.1 --port 22 --username root --password-stdin --tags prod,web",
+            "mediterranean host add --name web-1 --address 10.0.0.1 --username root --identity-file ~/.ssh/id_ed25519"
           ],
           "idempotent": false,
           "notes": "Prefer --password-stdin / --passphrase-stdin over literal --password/--passphrase to keep secrets out of argv and shell history.",
@@ -296,8 +296,8 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json host edit web-1 --tags prod,web",
-            "printf '%s' \"$NEW_PASS\" | mediterranean --json host edit web-1 --password-stdin"
+            "mediterranean host edit web-1 --tags prod,web",
+            "printf '%s' \"$NEW_PASS\" | mediterranean host edit web-1 --password-stdin"
           ],
           "idempotent": false,
           "notes": "Prefer --password-stdin / --passphrase-stdin over literal --password/--passphrase to keep secrets out of argv and shell history.",
@@ -316,7 +316,7 @@
             "hosts": "array of Host (id, name, address, port, username, tags, auth, managed_by, ...)"
           },
           "examples": [
-            "mediterranean --json host list"
+            "mediterranean host list"
           ],
           "idempotent": true,
           "path": "host list",
@@ -343,7 +343,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json host remove web-1"
+            "mediterranean host remove web-1"
           ],
           "idempotent": false,
           "path": "host remove",
@@ -472,8 +472,8 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json host test web-1",
-            "mediterranean --json host test --address 10.0.0.1 --port 22 --username root --password-stdin"
+            "mediterranean host test web-1",
+            "mediterranean host test --address 10.0.0.1 --port 22 --username root --password-stdin"
           ],
           "idempotent": true,
           "notes": "On an unknown host key, an interactive terminal is required to trust the fingerprint; non-interactive callers get host_key_error and must ask the user. Prefer --password-stdin / --passphrase-stdin over literal secrets.",
@@ -502,7 +502,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json host import"
+            "mediterranean host import"
           ],
           "idempotent": false,
           "path": "host import",
@@ -516,14 +516,57 @@
       "summary": "Manage hosts"
     },
     {
+      "args": [],
+      "confirmation_mode": "none",
+      "data_schema": {
+        "hosts": "array of host names (one per line in plain mode)"
+      },
+      "examples": [
+        "mediterranean hosts",
+        "mediterranean hosts"
+      ],
+      "idempotent": true,
+      "notes": "Minimal host-name list (one per line) for checking whether a host still exists; not required before every exec. Use `host list` for full details.",
+      "path": "hosts",
+      "requires_human_confirmation": false,
+      "risk": "low",
+      "side_effect": "none",
+      "subcommands": [],
+      "summary": "List configured host names, one per line"
+    },
+    {
       "args": [
         {
           "global": false,
-          "help": "Host id or name",
+          "help": "Host name/ID, comma-separated hosts, glob pattern (e.g. 'prod-*'), or 'all'",
+          "long": null,
+          "name": "target",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "TARGET"
+        },
+        {
+          "global": false,
+          "help": "Linux command to execute (quote shell pipelines as one argument)",
+          "long": null,
+          "name": "command",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "COMMAND"
+        },
+        {
+          "global": false,
+          "help": "Host id or name (legacy flag form)",
           "long": "host",
           "name": "host",
           "possible_values": [],
-          "required": true,
+          "required": false,
           "sensitive": false,
           "short": null,
           "takes_value": true,
@@ -531,11 +574,11 @@
         },
         {
           "global": false,
-          "help": "Command to execute",
+          "help": "Command to execute (legacy flag form)",
           "long": "cmd",
           "name": "cmd",
           "possible_values": [],
-          "required": true,
+          "required": false,
           "sensitive": false,
           "short": null,
           "takes_value": true,
@@ -555,6 +598,18 @@
         },
         {
           "global": false,
+          "help": "When confirmation is required, wait up to N seconds for a human decision in the desktop app and execute automatically once approved. Omit or 0 to return immediately with exit code 3 (async retry with --approval)",
+          "long": "wait-approval",
+          "name": "wait_approval",
+          "possible_values": [],
+          "required": false,
+          "sensitive": false,
+          "short": null,
+          "takes_value": true,
+          "value_name": "SECONDS"
+        },
+        {
+          "global": false,
           "help": "Remote command timeout in seconds (default 120; 0 = no limit)",
           "long": "timeout",
           "name": "timeout",
@@ -567,15 +622,18 @@
         },
         {
           "global": false,
-          "help": "Truncate stdout/stderr in --json output beyond this many bytes (default 262144; 0 = no limit)",
-          "long": "max-output-bytes",
-          "name": "max_output_bytes",
-          "possible_values": [],
+          "help": "Run under `bash -o pipefail` so pipeline failures propagate (requires bash on the host)",
+          "long": "pipefail",
+          "name": "pipefail",
+          "possible_values": [
+            "true",
+            "false"
+          ],
           "required": false,
           "sensitive": false,
           "short": null,
-          "takes_value": true,
-          "value_name": "MAX_OUTPUT_BYTES"
+          "takes_value": false,
+          "value_name": "PIPEFAIL"
         },
         {
           "global": false,
@@ -595,23 +653,21 @@
       ],
       "confirmation_mode": "policy_gate",
       "data_schema": {
-        "exit_code": "i32 (remote command exit code; 0 does not mean the CLI exit code)",
-        "host": "string",
-        "stderr": "string",
-        "stderr_total_bytes": "u64",
-        "stderr_truncated": "bool",
-        "stdout": "string (truncated when stdout_truncated is true)",
-        "stdout_total_bytes": "u64",
-        "stdout_truncated": "bool"
+        "note": "Native output only: stdout/stderr are passed through and the exit code is the remote command exit code. Use --dry-run for plain-text policy preview."
       },
       "examples": [
-        "mediterranean --json exec --host web-1 --cmd 'systemctl status nginx'",
-        "mediterranean --json exec --host web-1 --cmd 'uptime' --dry-run",
-        "mediterranean --json exec --host web-1 --cmd 'rm -f /tmp/a.log'",
-        "mediterranean --json exec --host web-1 --cmd 'rm -f /tmp/a.log' --approval <approval-id>"
+        "mediterranean exec xchao-test-1 'top -bn1 | head -n 5'",
+        "mediterranean exec 'xchao-prod-*' 'df -h /'",
+        "mediterranean exec xchao-test-1 'uptime' --dry-run",
+        "mediterranean exec xchao-test-1 'missingcmd | head -n 5' --pipefail",
+        "mediterranean exec xchao-test-1 'systemctl restart nginx'",
+        "mediterranean exec xchao-test-1 'systemctl restart nginx' --wait-approval 180",
+        "mediterranean exec xchao-test-1 'systemctl restart nginx' --approval <approval-id>",
+        "mediterranean exec xchao-test-1 'tar -czf /tmp/logs.tar.gz /var/log' --wait-approval 300 --timeout 0",
+        "mediterranean exec --host web-1 --cmd 'uptime'"
       ],
       "idempotent": false,
-      "notes": "Goes through policy gate + host-key trust. On require_confirm non-interactive calls return exit 3 confirmation_required with error.details.approval_id; retry the exact same host/command with --approval <id> after a human approves. Never rewrite commands to bypass a deny.",
+      "notes": "Native/ssh-like: `exec <target> '<linux command>'` with untouched stdout/stderr and remote exit-code propagation (connection errors 255, approval 3, policy deny 4). Batch targets: comma-separated names, host-name globs, or `all`; output is grouped by `==> host <==` headers and one approval covers the exact resolved host list + command + rule set. `--pipefail` wraps execution in `bash -o pipefail -c` (policy still checks the original command; requires bash on the host). `--wait-approval <seconds>` waits synchronously for the desktop human decision and executes automatically once approved; omit it for async exit-3 + `--approval <id>` retry. `--timeout <seconds>` controls remote command timeout independently (default 120, 0 = unlimited). Never rewrite commands to bypass a deny.",
       "path": "exec",
       "requires_host_key_trust": true,
       "requires_human_confirmation": false,
@@ -619,7 +675,7 @@
       "risk": "high",
       "side_effect": "executes_remote_command",
       "subcommands": [],
-      "summary": "Execute a command on a host (goes through the policy gate)"
+      "summary": "Execute a Linux command on one or more hosts (goes through the policy gate)"
     },
     {
       "args": [],
@@ -659,8 +715,8 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json policy check --cmd 'rm -rf /'",
-            "mediterranean --json policy check --cmd 'systemctl restart nginx' --host web-1"
+            "mediterranean policy check --cmd 'rm -rf /'",
+            "mediterranean policy check --cmd 'systemctl restart nginx' --host web-1"
           ],
           "idempotent": true,
           "path": "policy check",
@@ -674,7 +730,7 @@
           "args": [],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json policy list"
+            "mediterranean policy list"
           ],
           "idempotent": true,
           "path": "policy list",
@@ -800,7 +856,7 @@
           "args": [],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json vault list"
+            "mediterranean vault list"
           ],
           "idempotent": true,
           "path": "vault list",
@@ -826,7 +882,7 @@
           "args": [],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json known-hosts list"
+            "mediterranean known-hosts list"
           ],
           "idempotent": true,
           "path": "known-hosts list",
@@ -865,7 +921,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json known-hosts remove 10.0.0.1 --port 22"
+            "mediterranean known-hosts remove 10.0.0.1 --port 22"
           ],
           "idempotent": false,
           "path": "known-hosts remove",
@@ -877,115 +933,6 @@
         }
       ],
       "summary": "Manage trusted host key fingerprints (known_hosts)"
-    },
-    {
-      "args": [],
-      "confirmation_mode": "none",
-      "idempotent": true,
-      "path": "module",
-      "requires_human_confirmation": false,
-      "risk": "low",
-      "side_effect": "none",
-      "subcommands": [
-        {
-          "args": [],
-          "confirmation_mode": "none",
-          "examples": [
-            "mediterranean --json module list"
-          ],
-          "idempotent": true,
-          "path": "module list",
-          "requires_human_confirmation": false,
-          "risk": "low",
-          "side_effect": "none",
-          "subcommands": [],
-          "summary": "List built-in modules with their parameters (self-describing)"
-        },
-        {
-          "args": [
-            {
-              "global": false,
-              "help": "Module name: system-overview | log-view | files | arthas | runtime-snapshot",
-              "long": null,
-              "name": "name",
-              "possible_values": [],
-              "required": true,
-              "sensitive": false,
-              "short": null,
-              "takes_value": true,
-              "value_name": "NAME"
-            },
-            {
-              "global": false,
-              "help": "Host id or name",
-              "long": "host",
-              "name": "host",
-              "possible_values": [],
-              "required": true,
-              "sensitive": false,
-              "short": null,
-              "takes_value": true,
-              "value_name": "HOST"
-            },
-            {
-              "global": false,
-              "help": "JSON object with module parameters",
-              "long": "params",
-              "name": "params",
-              "possible_values": [],
-              "required": false,
-              "sensitive": false,
-              "short": null,
-              "takes_value": true,
-              "value_name": "PARAMS"
-            },
-            {
-              "global": false,
-              "help": "Approval id obtained after a human approved a prior confirmation_required",
-              "long": "approval",
-              "name": "approval",
-              "possible_values": [],
-              "required": false,
-              "sensitive": false,
-              "short": null,
-              "takes_value": true,
-              "value_name": "ID"
-            },
-            {
-              "global": false,
-              "help": "Timeout per remote command in seconds (default 120; 0 = no limit)",
-              "long": "timeout",
-              "name": "timeout",
-              "possible_values": [],
-              "required": false,
-              "sensitive": false,
-              "short": null,
-              "takes_value": true,
-              "value_name": "TIMEOUT"
-            }
-          ],
-          "confirmation_mode": "policy_gate",
-          "data_schema": {
-            "note": "module-specific JSON object; see `mediterranean --json module list`"
-          },
-          "examples": [
-            "mediterranean --json module run system-overview --host web-1",
-            "mediterranean --json module run log-view --host web-1 --params '{\"path\":\"/var/log/app.log\",\"lines\":200}'",
-            "mediterranean --json module run files --host web-1 --params '{\"action\":\"list\",\"path\":\"/\"}'"
-          ],
-          "idempotent": false,
-          "notes": "Every remote command inside a module goes through the same policy gate; approval and timeout flags apply to each inner command.",
-          "path": "module run",
-          "requires_host_key_trust": true,
-          "requires_human_confirmation": false,
-          "requires_policy_gate": true,
-          "risk": "high",
-          "side_effect": "executes_remote_command",
-          "subcommands": [],
-          "summary": "Run a module on a host (goes through the policy gate)"
-        }
-      ],
-      "summary": "Run built-in shell program modules (system overview, log view, files, arthas)"
     },
     {
       "args": [],
@@ -1085,7 +1032,7 @@
               ],
               "confirmation_mode": "none",
               "examples": [
-                "printf '%s' \"$SECRET\" | mediterranean --json cloud account add --name ali-prod --provider aliyun --access-key-id AKID --secret-access-key-stdin --regions cn-hangzhou"
+                "printf '%s' \"$SECRET\" | mediterranean cloud account add --name ali-prod --provider aliyun --access-key-id AKID --secret-access-key-stdin --regions cn-hangzhou"
               ],
               "idempotent": false,
               "path": "cloud account add",
@@ -1187,7 +1134,7 @@
               ],
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json cloud account edit ali-prod --regions cn-hangzhou,cn-shanghai"
+                "mediterranean cloud account edit ali-prod --regions cn-hangzhou,cn-shanghai"
               ],
               "idempotent": false,
               "path": "cloud account edit",
@@ -1201,7 +1148,7 @@
               "args": [],
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json cloud account list"
+                "mediterranean cloud account list"
               ],
               "idempotent": true,
               "path": "cloud account list",
@@ -1316,7 +1263,7 @@
               "calls_external_api": true,
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json cloud account test ali-prod"
+                "mediterranean cloud account test ali-prod"
               ],
               "idempotent": true,
               "path": "cloud account test",
@@ -1359,7 +1306,7 @@
           "calls_external_api": true,
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json cloud sync --account ali-prod"
+            "mediterranean cloud sync --account ali-prod"
           ],
           "idempotent": false,
           "path": "cloud sync",
@@ -1386,7 +1333,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json cloud instances --account ali-prod"
+            "mediterranean cloud instances --account ali-prod"
           ],
           "idempotent": true,
           "path": "cloud instances",
@@ -1441,7 +1388,7 @@
           "calls_external_api": true,
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json cloud cost --account ali-prod --period 2026-11"
+            "mediterranean cloud cost --account ali-prod --period 2026-11"
           ],
           "idempotent": true,
           "path": "cloud cost",
@@ -1552,7 +1499,7 @@
               ],
               "confirmation_mode": "none",
               "examples": [
-                "printf '%s' \"$NACOS_PASS\" | mediterranean --json registry source add --name nacos-prod --server-url http://127.0.0.1:8848 --username nacos --password-stdin"
+                "printf '%s' \"$NACOS_PASS\" | mediterranean registry source add --name nacos-prod --server-url http://127.0.0.1:8848 --username nacos --password-stdin"
               ],
               "idempotent": false,
               "path": "registry source add",
@@ -1665,7 +1612,7 @@
               "args": [],
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json registry source list"
+                "mediterranean registry source list"
               ],
               "idempotent": true,
               "path": "registry source list",
@@ -1780,7 +1727,7 @@
               "calls_external_api": true,
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json registry source test nacos-prod"
+                "mediterranean registry source test nacos-prod"
               ],
               "idempotent": true,
               "path": "registry source test",
@@ -1811,7 +1758,7 @@
           "calls_external_api": true,
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json registry sync --source nacos-prod"
+            "mediterranean registry sync --source nacos-prod"
           ],
           "idempotent": false,
           "path": "registry sync",
@@ -1838,7 +1785,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json registry services --source nacos-prod"
+            "mediterranean registry services --source nacos-prod"
           ],
           "idempotent": true,
           "path": "registry services",
@@ -1865,7 +1812,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json registry instances --source nacos-prod"
+            "mediterranean registry instances --source nacos-prod"
           ],
           "idempotent": true,
           "path": "registry instances",
@@ -1904,7 +1851,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json registry configs --source nacos-prod"
+            "mediterranean registry configs --source nacos-prod"
           ],
           "idempotent": true,
           "path": "registry configs",
@@ -2020,7 +1967,7 @@
               "calls_external_api": true,
               "confirmation_mode": "none",
               "examples": [
-                "printf '%s' \"$JENKINS_TOKEN\" | mediterranean --json jenkins server add --url https://jenkins.example.com --username deploy --token-stdin"
+                "printf '%s' \"$JENKINS_TOKEN\" | mediterranean jenkins server add --url https://jenkins.example.com --username deploy --token-stdin"
               ],
               "idempotent": false,
               "notes": "Prefer --token-stdin over --token to keep the API token out of argv. Tokens live in the encrypted vault and are never returned by any command.",
@@ -2037,7 +1984,7 @@
               "calls_external_api": true,
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json jenkins server list"
+                "mediterranean jenkins server list"
               ],
               "idempotent": true,
               "path": "jenkins server list",
@@ -2090,7 +2037,7 @@
               "calls_external_api": true,
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json jenkins server test default"
+                "mediterranean jenkins server test default"
               ],
               "idempotent": true,
               "path": "jenkins server test",
@@ -2125,7 +2072,7 @@
             "total_jobs": "usize"
           },
           "examples": [
-            "mediterranean --json jenkins sync"
+            "mediterranean jenkins sync"
           ],
           "idempotent": true,
           "path": "jenkins sync",
@@ -2177,11 +2124,11 @@
           "calls_external_api": true,
           "confirmation_mode": "none",
           "data_schema": {
-            "jobs": "array of JenkinsJob { id, server_id, name, full_name, url, color, service, environment, last_build_number, last_build_result, last_success_number, last_success_time, last_success_duration_ms, last_failure_number, last_failure_time, last_duration_ms, synced_at }"
+            "jobs": "array of JenkinsJob { id, server_id, name, full_name, group, url, color, service, environment, last_build_number, last_build_result, last_success_number, last_success_time, last_success_duration_ms, last_failure_number, last_failure_time, last_duration_ms, synced_at }"
           },
           "examples": [
-            "mediterranean --json jenkins jobs --env prod",
-            "mediterranean --json jenkins jobs --service gateway"
+            "mediterranean jenkins jobs --env prod",
+            "mediterranean jenkins jobs --service gateway"
           ],
           "idempotent": true,
           "notes": "Jobs are synced by `jenkins sync`. service/environment are parsed from `<service>-<env>` names (known envs: hw-prod, hw-test, prod, uat, test, dev).",
@@ -2226,7 +2173,7 @@
             "job": "string"
           },
           "examples": [
-            "mediterranean --json jenkins builds gateway-dev --limit 5"
+            "mediterranean jenkins builds gateway-dev --limit 5"
           ],
           "idempotent": true,
           "notes": "Read-only. commit_sha is taken from the build's built revision, then commit-like parameters, then changeSet; a build without git metadata returns invalid_input rather than guessing.",
@@ -2286,8 +2233,8 @@
             "server_name": "string"
           },
           "examples": [
-            "mediterranean --json jenkins last-success --job gateway-dev",
-            "mediterranean --json jenkins last-success --service gateway --env dev"
+            "mediterranean jenkins last-success --job gateway-dev",
+            "mediterranean jenkins last-success --service gateway --env dev"
           ],
           "idempotent": true,
           "notes": "Read-only. commit_sha is taken from the build's built revision, then commit-like parameters, then changeSet; a build without git metadata returns invalid_input rather than guessing.",
@@ -2380,7 +2327,7 @@
                 "service": "string"
               },
               "examples": [
-                "mediterranean --json git repo add --name gateway --path D:\\workspace\\gateway --service gateway"
+                "mediterranean git repo add --name gateway --path D:\\workspace\\gateway --service gateway"
               ],
               "idempotent": false,
               "notes": "Registers an existing local git repository; --service defaults to the repo name and is matched against Jenkins jobs `<service>-<env>`.",
@@ -2398,7 +2345,7 @@
                 "repos": "array of GitRepo"
               },
               "examples": [
-                "mediterranean --json git repo list"
+                "mediterranean git repo list"
               ],
               "idempotent": true,
               "path": "git repo list",
@@ -2457,7 +2404,7 @@
             "status": "{ branch, head, subject, detached, dirty, untracked, changes } | null"
           },
           "examples": [
-            "mediterranean --json git status --repo gateway"
+            "mediterranean git status --repo gateway"
           ],
           "idempotent": true,
           "path": "git status",
@@ -2487,7 +2434,7 @@
             "reports": "array of { repo_id, repo_name, path, ok, fetched_at, fetch_output, note, head_before, head_after, fast_forwarded, error }"
           },
           "examples": [
-            "mediterranean --json git fetch --repo gateway"
+            "mediterranean git fetch --repo gateway"
           ],
           "idempotent": true,
           "notes": "Only runs `git fetch --prune <remote>` and never moves HEAD. The desktop app also runs a background fetch/fast-forward every 5 minutes while open.",
@@ -2531,7 +2478,7 @@
             "repo": "string"
           },
           "examples": [
-            "mediterranean --json git log --repo gateway --limit 10"
+            "mediterranean git log --repo gateway --limit 10"
           ],
           "idempotent": true,
           "path": "git log",
@@ -2620,6 +2567,18 @@
               "short": null,
               "takes_value": true,
               "value_name": "ID"
+            },
+            {
+              "global": false,
+              "help": "When confirmation is required, wait up to N seconds for a human decision in the desktop app; omit or 0 to fail immediately with exit code 3",
+              "long": "wait-approval",
+              "name": "wait_approval",
+              "possible_values": [],
+              "required": false,
+              "sensitive": false,
+              "short": null,
+              "takes_value": true,
+              "value_name": "SECONDS"
             }
           ],
           "confirmation_mode": "policy_gate",
@@ -2638,12 +2597,13 @@
             "subject": "string | null"
           },
           "examples": [
-            "mediterranean --json git switch --repo gateway --env dev --dry-run",
-            "mediterranean --json git switch --repo gateway --env dev",
-            "mediterranean --json git switch --repo gateway --rev <full-sha> --approval <approval-id>"
+            "mediterranean git switch --repo gateway --env dev --dry-run",
+            "mediterranean git switch --repo gateway --env dev",
+            "mediterranean git switch --repo gateway --rev <full-sha> --wait-approval 120",
+            "mediterranean git switch --repo gateway --rev <full-sha> --approval <approval-id>"
           ],
           "idempotent": false,
-          "notes": "High risk: goes through the operation policy gate (rules confirm-git-switch / confirm-git-discard). Non-interactive callers get exit 3 confirmation_required with error.details.approval_id; a human approves in the desktop app or `mediterranean approval approve <id>`, then retry the exact same command with --approval <id>. The approval is bound to repo name + resolved full commit SHA + --discard flag. Never bypass approval. Use --dry-run first to resolve the target.",
+          "notes": "High risk: goes through the operation policy gate (rules confirm-git-switch / confirm-git-discard). Non-interactive callers get exit 3 confirmation_required with error.details.approval_id (or pass --wait-approval <seconds> to wait and continue automatically once approved); a human approves in the desktop app or `mediterranean approval approve <id>`, then retry the exact same command with --approval <id>. The approval is bound to repo name + resolved full commit SHA + --discard flag. Never bypass approval. Use --dry-run first to resolve the target.",
           "operation_policy": "git",
           "path": "git switch",
           "requires_human_confirmation": false,
@@ -2669,7 +2629,7 @@
           "args": [],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json architecture graph"
+            "mediterranean architecture graph"
           ],
           "idempotent": true,
           "path": "architecture graph",
@@ -2684,7 +2644,7 @@
           "calls_external_api": true,
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json architecture runtime"
+            "mediterranean architecture runtime"
           ],
           "idempotent": true,
           "path": "architecture runtime",
@@ -2783,7 +2743,7 @@
               ],
               "confirmation_mode": "none",
               "examples": [
-                "printf '%s' \"$SIGN\" | mediterranean --json alert channel add --name ops-hook --kind webhook --url https://example.com/hook --secret-stdin"
+                "printf '%s' \"$SIGN\" | mediterranean alert channel add --name ops-hook --kind webhook --url https://example.com/hook --secret-stdin"
               ],
               "idempotent": false,
               "path": "alert channel add",
@@ -2797,7 +2757,7 @@
               "args": [],
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json alert channel list"
+                "mediterranean alert channel list"
               ],
               "idempotent": true,
               "path": "alert channel list",
@@ -2911,7 +2871,7 @@
               ],
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json alert rule add --name policy-denied --event-types policy_denied --channels ops-hook --cooldown 300"
+                "mediterranean alert rule add --name policy-denied --event-types policy_denied --channels ops-hook --cooldown 300"
               ],
               "idempotent": false,
               "path": "alert rule add",
@@ -2925,7 +2885,7 @@
               "args": [],
               "confirmation_mode": "none",
               "examples": [
-                "mediterranean --json alert rule list"
+                "mediterranean alert rule list"
               ],
               "idempotent": true,
               "path": "alert rule list",
@@ -2992,7 +2952,7 @@
           "calls_external_api": true,
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json alert test --message 'smoke test'"
+            "mediterranean alert test --message 'smoke test'"
           ],
           "idempotent": false,
           "path": "alert test",
@@ -3019,7 +2979,7 @@
           ],
           "confirmation_mode": "none",
           "examples": [
-            "mediterranean --json alert history --limit 20"
+            "mediterranean alert history --limit 20"
           ],
           "idempotent": true,
           "path": "alert history",
@@ -3071,7 +3031,7 @@
       "examples": [
         "mediterranean guide",
         "mediterranean guide exec",
-        "mediterranean --json guide approvals"
+        "mediterranean guide approvals"
       ],
       "idempotent": true,
       "path": "guide",
@@ -3096,7 +3056,7 @@
         "version": "string"
       },
       "examples": [
-        "mediterranean --json context"
+        "mediterranean context"
       ],
       "idempotent": true,
       "path": "context",
@@ -3131,7 +3091,7 @@
             },
             {
               "global": false,
-              "help": "Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)",
+              "help": "Target agent(s): claude | cursor | codex | generic (comma list or all; omit to auto-detect all existing clients)",
               "long": "target",
               "name": "target",
               "possible_values": [],
@@ -3210,8 +3170,8 @@
             "source": "string"
           },
           "examples": [
-            "mediterranean --json agent install --scope user",
-            "mediterranean --json agent install --install-dir D:\\Tools\\mediterranean --skip-path --skip-setup"
+            "mediterranean agent install --scope user",
+            "mediterranean agent install --install-dir D:\\Tools\\mediterranean --skip-path --skip-setup"
           ],
           "idempotent": true,
           "notes": "Self-provisioning entry used by the GUI installer and desktop startup: copies this executable to %LOCALAPPDATA%\\Mediterranean\\bin (keeps an already-installed newer standalone CLI), adds that directory to the user PATH, and refreshes agent setup when needed. Idempotent.",
@@ -3226,7 +3186,7 @@
           "args": [
             {
               "global": false,
-              "help": "Target agent: claude | cursor | codex | generic (omit to auto-detect from existing dirs)",
+              "help": "Target agent(s): claude | cursor | codex | generic (comma list or all; omit to auto-detect all existing clients)",
               "long": "target",
               "name": "target",
               "possible_values": [],
@@ -3286,8 +3246,8 @@
             "target": "string (auto-detected from existing dirs when --target is omitted)"
           },
           "examples": [
-            "mediterranean --json agent setup --target claude --scope user --dry-run",
-            "mediterranean --json agent setup --target claude --scope user"
+            "mediterranean agent setup --target claude --scope user --dry-run",
+            "mediterranean agent setup --target claude --scope user"
           ],
           "idempotent": false,
           "notes": "One-shot install for users/AI: https://raw.githubusercontent.com/xienanbo/Mediterranean/main/agent/install.ps1 downloads the latest release, verifies SHA256, installs to %LOCALAPPDATA%\\Mediterranean\\bin, updates user PATH, then runs `agent setup` and `agent check`.",
@@ -3302,7 +3262,7 @@
           "args": [
             {
               "global": false,
-              "help": "Expected target agent (optional; defaults to the installed state's target)",
+              "help": "Expected target agent(s) (optional; comma list; defaults to detected clients / installed state)",
               "long": "target",
               "name": "target",
               "possible_values": [],
@@ -3347,14 +3307,15 @@
             "missing_files": "string[]",
             "on_path": "bool (whether `mediterranean` is resolvable from PATH)",
             "on_path_binary": "string | null",
+            "on_path_hint": "string | null (actionable hint when on_path is false)",
             "stale": "bool (true when injected docs are outdated or missing)",
             "state": "object | null"
           },
           "examples": [
-            "mediterranean --json agent check"
+            "mediterranean agent check"
           ],
           "idempotent": true,
-          "notes": "When stale is true, ask the user before re-running the returned setup command. When on_path is false, ask the user to reopen the terminal or re-run agent/install.ps1 to fix PATH.",
+          "notes": "When stale is true, re-run the returned setup command (or ask the user). When on_path is false, read on_path_hint: PATH may already be in the user registry but not picked up by the current terminal, or needs `agent install`.",
           "path": "agent check",
           "requires_human_confirmation": false,
           "risk": "low",
@@ -3451,7 +3412,7 @@
             "approvals": "array of { id, kind, target, command, rule_id, reason, status, created_at, expires_at, decided_at, decided_via, consumed_at }"
           },
           "examples": [
-            "mediterranean --json approval list --pending"
+            "mediterranean approval list --pending"
           ],
           "idempotent": true,
           "path": "approval list",
@@ -3549,7 +3510,7 @@
             "activity": "array of { id, ts, actor, kind, target, command, ok, exit_code, summary } (newest first)"
           },
           "examples": [
-            "mediterranean --json activity list --limit 20"
+            "mediterranean activity list --limit 20"
           ],
           "idempotent": true,
           "path": "activity list",
@@ -3565,39 +3526,36 @@
   ],
   "conventions": {
     "approval_flag": "--approval",
-    "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 300s) and fail with error code confirmation_required (exit 3) and error.details.approval_id. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal; retry the exact same host/command/rule (or git/operation text) with `--approval <id>`.",
+    "approval_flow": "Non-interactive calls that hit require_confirm create a pending approval (valid 1800s) and try to bring up the desktop approval dialog (focusing an existing GUI instance or launching it). Without --wait-approval the call fails immediately with exit 3 (stderr includes host/hosts, command, approval_id); retry the exact same command/target set/rule set (or git/operation text) with `--approval <id>`. With `--wait-approval <seconds>` (sync) the CLI waits for the human decision: approved -> consumes the approval and executes in the same call, returning remote output/exit code; denied or timeout -> exit 3. A human approves it in the desktop app or with `mediterranean approval approve <id>` on an interactive terminal. A batch needs one approval bound to the exact resolved host list.",
     "data_dir_flag": "--data-dir",
-    "discovery": "`mediterranean manifest`, `mediterranean guide [topic]`, `mediterranean --json context`, `mediterranean --json agent check`.",
+    "discovery": "`mediterranean manifest`, `mediterranean guide [topic]`, `mediterranean hosts`, `mediterranean context`, `mediterranean agent check`.",
     "dry_run": "`exec --dry-run` and `policy check` evaluate policy without executing or connecting.",
-    "error_envelope": "error = { code, message, hint?, retryable, details? }",
-    "json_flag": "--json",
-    "note": "Pass --json for machine-readable output. Human confirmation prompts are only available on an interactive terminal; non-interactive calls that need confirmation fail with error code confirmation_required (exit 3).",
-    "operation_policy": "Non-SSH operations (git, jenkins) have their own regex rule family (`mediterranean policy list` → operation_rules) sharing the same deny/require_confirm model and approval broker; `git switch` is high risk (confirm-git-switch / confirm-git-discard)."
+    "native_exec": "Exec is native/ssh-like: `mediterranean exec <target> '<linux command>'`; stdout/stderr pass through untouched and the process exit code equals the remote command exit code (local connection/host-key/timeout/host-not-found = 255; approval = 3; policy deny = 4; usage = 2). Batch targets support comma-separated host names, host-name globs, or `all`; blocks are separated by `==> host <==` (stderr: `==> host (stderr) <==`).",
+    "note": "All CLI commands output plain text; exec passes through native command output/exit codes. This manifest itself is JSON self-description. Non-interactive calls that need confirmation either wait via --wait-approval <seconds> (AI decides sync/async and the wait timeout) or fail with exit 3; remote execution timeout is controlled separately by --timeout <seconds>.",
+    "operation_policy": "Non-SSH operations (git, jenkins) have their own regex rule family (`mediterranean policy list` → operation_rules) sharing the same deny/require_confirm model and approval broker; `git switch` is high risk (confirm-git-switch / confirm-git-discard).",
+    "wait_approval_flag": "--wait-approval"
   },
   "description": "Mediterranean: AI-callable cross-platform ops workbench (CLI entry)",
   "exit_codes": {
     "0": "success",
-    "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify / git / jenkins)",
+    "1": "error (not_found / internal / host_key / ssh / timeout / vault / storage / cloud / notify / git / jenkins) in non-exec commands",
     "2": "invalid_input",
-    "3": "confirmation_required, confirmation_denied or approval_invalid",
+    "255": "exec: connection/auth/host-key/timeout/host-not-found failure; otherwise remote command exit code is propagated unchanged (0-255)",
+    "3": "confirmation_required, confirmation_denied or approval_invalid (exec: approval needed/denied/invalid)",
     "4": "policy_denied"
   },
   "guides": [
     {
-      "summary": "能力发现、JSON 信封、退出码与安全模型",
+      "summary": "能力发现、原生输出、退出码与安全模型",
       "topic": "overview"
     },
     {
-      "summary": "远程命令执行：预演、超时、输出截断、策略与审批流程",
+      "summary": "远程命令执行：原生输出/退出码、批量目标、策略与审批流程",
       "topic": "exec"
     },
     {
-      "summary": "主机管理、凭据安全输入、known_hosts 主机密钥信任",
+      "summary": "主机管理、最简主机列表 hosts、凭据安全输入、known_hosts 主机密钥信任",
       "topic": "hosts"
-    },
-    {
-      "summary": "内置巡检模块（system-overview/log-view/files/arthas/runtime-snapshot）",
-      "topic": "modules"
     },
     {
       "summary": "阿里云/华为云/腾讯云账号、实例同步与成本查询",
@@ -3628,174 +3586,13 @@
       "topic": "git"
     }
   ],
-  "modules": [
-    {
-      "description": "主机系统概览：主机名、内核、运行时间、负载、CPU 核数、内存、磁盘、CPU 占用前 10 进程、监听端口",
-      "name": "system-overview",
-      "notes": [
-        "只读采集：/proc、df、ps、ss（或 netstat）；无需确认"
-      ],
-      "params": [
-        {
-          "default": null,
-          "description": "无需参数",
-          "example": "{}",
-          "name": "none",
-          "required": false
-        }
-      ],
-      "risk": "low"
-    },
-    {
-      "description": "查看远程日志文件末尾内容，可按关键字过滤（不区分大小写）",
-      "name": "log-view",
-      "notes": [
-        "只读操作：远程执行 tail -n，无需确认"
-      ],
-      "params": [
-        {
-          "default": null,
-          "description": "远程日志文件路径（如 /var/log/syslog）",
-          "example": "/var/log/syslog",
-          "name": "path",
-          "required": true
-        },
-        {
-          "default": "200",
-          "description": "读取末尾行数（1-5000）",
-          "example": "200",
-          "name": "lines",
-          "required": false
-        },
-        {
-          "default": null,
-          "description": "可选关键字，过滤包含该子串的行（不区分大小写）",
-          "example": "error",
-          "name": "keyword",
-          "required": false
-        }
-      ],
-      "risk": "low"
-    },
-    {
-      "description": "远程文件浏览与下载：action=list 列出目录，action=download 下载文件到本机",
-      "name": "files",
-      "notes": [
-        "list：只读执行 find（不进入子目录）；download：通过 SSH 执行 stat + base64 传输并写入本机",
-        "下载会写本机文件，风险等级 medium；远程命令仍经过策略门"
-      ],
-      "params": [
-        {
-          "default": null,
-          "description": "操作类型：list（列目录）或 download（下载文件）",
-          "example": "list",
-          "name": "action",
-          "required": true
-        },
-        {
-          "default": "~",
-          "description": "远程路径：list 时为目录（默认 ~），download 时为文件路径（必填）",
-          "example": "/var/log/syslog",
-          "name": "path",
-          "required": false
-        },
-        {
-          "default": null,
-          "description": "download 时的本机保存路径（可选；默认保存到本机下载目录，重名自动加序号）",
-          "example": "D:/logs/syslog",
-          "name": "local_path",
-          "required": false
-        },
-        {
-          "default": "5242880",
-          "description": "download 单文件大小上限（字节，默认 5242880 = 5 MiB，最大 20971520）",
-          "example": "5242880",
-          "name": "max_bytes",
-          "required": false
-        }
-      ],
-      "risk": "medium"
-    },
-    {
-      "description": "Arthas 助手：检测 Java/Arthas 环境与 Java 进程；通过 arthas-boot.jar -c 批量执行诊断命令",
-      "name": "arthas",
-      "notes": [
-        "action=status 只读检测 java/jps/进程/jar 路径",
-        "action=command 会执行 java -jar arthas-boot.jar -c，受内置策略规则 confirm-arthas 约束，需要人工确认"
-      ],
-      "params": [
-        {
-          "default": "status",
-          "description": "操作类型：status（环境检测，默认）或 command（批量执行 Arthas 命令）",
-          "example": "status",
-          "name": "action",
-          "required": false
-        },
-        {
-          "default": null,
-          "description": "目标 Java 进程 PID（action=command 时必填，可从 status 的 java_processes 获取）",
-          "example": "1234",
-          "name": "pid",
-          "required": false
-        },
-        {
-          "default": null,
-          "description": "Arthas 命令，多个用分号分隔；dashboard/watch/trace/tt/monitor/stack 等请加 -n 指定执行次数避免阻塞",
-          "example": "dashboard -n 1; thread -n 5",
-          "name": "command",
-          "required": false
-        },
-        {
-          "default": null,
-          "description": "arthas-boot.jar 路径（可选；默认自动探测 $HOME/arthas-boot.jar、/opt/arthas/arthas-boot.jar 等）",
-          "example": "/opt/arthas/arthas-boot.jar",
-          "name": "jar",
-          "required": false
-        }
-      ],
-      "risk": "high"
-    },
-    {
-      "description": "主机实时快照：CPU/内存/磁盘 IO/网络速率、TCP 连接句柄与当前连接对端流量（只读，约 1 秒采样）",
-      "name": "runtime-snapshot",
-      "notes": [
-        "只读采集：/proc/stat、/proc/meminfo、/proc/diskstats、/proc/net/*、ss -Htinp；需要主机允许读取 /proc 与 ss"
-      ],
-      "params": [
-        {
-          "default": null,
-          "description": "无需参数",
-          "example": "{}",
-          "name": "none",
-          "required": false
-        }
-      ],
-      "risk": "low"
-    }
-  ],
   "name": "mediterranean",
-  "output_envelope": {
-    "data": "any (null on error)",
-    "error": {
-      "code": "string",
-      "details": "object (optional, e.g. approval id / host / command / rule for confirmation_required)",
-      "hint": "string (optional, actionable next step)",
-      "message": "string",
-      "retryable": "bool"
-    },
-    "meta": {
-      "elapsed_ms": "u64",
-      "timestamp": "RFC3339 string",
-      "version": "string"
-    },
-    "ok": "bool"
-  },
   "risk_levels": {
     "high": "executes commands on hosts or handles secrets",
     "low": "read-only or metadata operation",
     "medium": "modifies local configuration or connects to a host"
   },
   "schema_version": "1.0",
-  "usage": "mediterranean [--json] [--data-dir DIR] <command> [options]",
-  "version": "1.3.0"
+  "usage": "mediterranean [--data-dir DIR] <command> [options]",
+  "version": "1.4.0"
 }

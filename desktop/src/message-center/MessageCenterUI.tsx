@@ -233,7 +233,7 @@ export function MessageCenterPanel({
   const readCount = counts.total - counts.unread;
 
   return (
-    <div className="fixed left-14 top-10 bottom-2 z-[130] flex w-[430px] max-w-[calc(100vw-4rem)] flex-col overflow-hidden rounded-xl border border-ink-600 bg-ink-900/95 text-xs shadow-2xl backdrop-blur-md">
+    <div className="fixed bottom-2 right-3 top-9 z-[130] flex w-[430px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border border-ink-600 bg-ink-900/95 text-xs shadow-2xl backdrop-blur-md">
       <div className="flex items-center gap-2 border-b border-ink-700 bg-ink-950/70 px-3 py-2.5">
         <span className="text-sky-300">
           <BellIcon size={16} />
@@ -357,34 +357,34 @@ export function MessageCenterPanel({
   );
 }
 
-/** Slim global rail entry: graphical message center button + unread badge. */
-export function MessageCenterRail({
+/** Titlebar entry: graphical message center button + unread badge, placed beside window controls. */
+export function MessageCenterTrigger({
   onNavigatePage,
 }: {
   onNavigatePage?: (pageId: string) => void;
 }) {
   const { unreadCount, open, setOpen } = useMessageCenter();
   return (
-    <aside className="flex w-11 shrink-0 flex-col items-center border-r border-ink-700 bg-ink-900/70 py-2">
+    <>
       <button
         type="button"
         onClick={() => setOpen(!open)}
         title="消息中心"
-        className={`relative flex h-9 w-9 flex-col items-center justify-center rounded-lg border text-[9px] transition-colors ${
+        aria-label="消息中心"
+        className={`relative flex h-full w-[46px] shrink-0 items-center justify-center transition-colors ${
           open
-            ? "border-sky-500 bg-sky-950/50 text-sky-300"
-            : "border-transparent text-slate-400 hover:border-ink-600 hover:bg-ink-800 hover:text-slate-200"
+            ? "bg-ink-700 text-sky-300"
+            : "text-slate-300 hover:bg-white/10 hover:text-slate-100"
         }`}
       >
-        <BellIcon size={18} />
+        <BellIcon size={16} />
         {unreadCount > 0 && (
-          <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-semibold leading-4 text-white">
+          <span className="absolute right-1 top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-semibold leading-4 text-white">
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
         )}
       </button>
-      <span className="mt-0.5 text-[9px] text-slate-500">消息</span>
       <MessageCenterPanel onNavigatePage={onNavigatePage} />
-    </aside>
+    </>
   );
 }

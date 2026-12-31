@@ -33,7 +33,7 @@ export function ArchitectureFilterPanel({
 }) {
   return (
     <div
-      className={`absolute right-3 top-3 z-50 rounded-lg border border-ink-600 bg-ink-950/95 text-[11px] shadow-2xl backdrop-blur-sm transition-opacity ${
+      className={`absolute right-3 top-12 z-50 rounded-lg border border-ink-600 bg-ink-950/95 text-[11px] shadow-2xl backdrop-blur-sm transition-opacity ${
         collapsed ? "opacity-60" : "opacity-95"
       } hover:opacity-100 focus-within:opacity-100`}
     >
@@ -175,14 +175,14 @@ export function ArchitectureViewControls({
       <button
         className="border-l border-ink-700 pl-1.5 text-[10px] text-slate-400 hover:text-sky-300"
         onClick={onResetZoom}
-        title="缩放到 100%"
+        title="回到适配大小（100%）"
       >
         100%
       </button>
       <button
         className="pl-1 text-[10px] text-slate-400 hover:text-sky-300"
         onClick={onFitWidth}
-        title="适配宽度（随窗口自动缩放）"
+        title="适配窗口宽度（设为 100%）"
       >
         适配
       </button>

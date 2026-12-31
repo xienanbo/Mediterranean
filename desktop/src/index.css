@@ -37,26 +37,24 @@ body,
   box-sizing: border-box;
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* Every scroll container uses the app-wide overlay scrollbar
+   (GlobalOverlayScrollbar): hide native bars so they never reserve space. */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
-::-webkit-scrollbar-thumb {
-  background: #2b3b4c;
-  border-radius: 4px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-@keyframes arch-flow {
-  to {
-    stroke-dashoffset: -28;
-  }
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
-.arch-flow-line {
-  animation-name: arch-flow;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+.overlay-scroll-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.overlay-scroll-hidden::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }

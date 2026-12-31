@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { addHost, testHostDraft, updateHost } from "../api/hosts";
+import { toErrorMessage } from "../api/errors";
 import { parseTags } from "../lib/format";
 import type { Host } from "./types";
 
@@ -8,11 +9,19 @@ export function HostForm({
   host,
   onSaved,
   onCancel,
+  embedded = false,
+  formId,
+  testNonce = 0,
+  onActionState,
 }: {
   mode: "add" | "edit";
   host?: Host;
   onSaved: (host: Host) => void | Promise<void>;
   onCancel: () => void;
+  embedded?: boolean;
+  formId?: string;
+  testNonce?: number;
+  onActionState?: (state: { busy: boolean; testing: boolean }) => void;
 }) {
   const isEdit = mode === "edit";
   const currentAuthType = host?.auth?.type;
@@ -31,6 +40,15 @@ export function HostForm({
   const [testError, setTestError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    onActionState?.({ busy, testing });
+  }, [busy, testing, onActionState]);
+
+  useEffect(() => {
+    if (embedded && testNonce > 0) void testConnection();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testNonce]);
 
   function credentialPayload():
     | { password: string | null; identityFile: string | null; passphrase: string | null }
@@ -68,7 +86,7 @@ export function HostForm({
     }
     setTesting(true);
     try {
-      const fingerprint = await invoke<string>("test_host_draft", {
+      const fingerprint = await testHostDraft({
         existingId: isEdit && host ? host.id : null,
         address,
         port: Number(port),
@@ -79,7 +97,7 @@ export function HostForm({
       });
       setTestResult(fingerprint);
     } catch (err) {
-      setTestError(String(err));
+      setTestError(toErrorMessage(err));
     } finally {
       setTesting(false);
     }
@@ -97,7 +115,7 @@ export function HostForm({
     try {
       let saved: Host;
       if (isEdit && host) {
-        saved = await invoke<Host>("update_host", {
+        saved = await updateHost({
           hostRef: host.id,
           name,
           address,
@@ -109,7 +127,7 @@ export function HostForm({
           tags: parseTags(tags),
         });
       } else {
-        saved = await invoke<Host>("add_host", {
+        saved = await addHost({
           name,
           address,
           port: Number(port),
@@ -122,7 +140,7 @@ export function HostForm({
       }
       await onSaved(saved);
     } catch (err) {
-      setError(String(err));
+      setError(toErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -142,7 +160,7 @@ export function HostForm({
     : "或私钥路径（二选一）";
 
   return (
-    <form onSubmit={submit} className="space-y-2 text-sm">
+    <form id={formId} onSubmit={submit} className="space-y-2 text-sm">
       {isEdit && host?.managed_by === "cloud" && (
         <div className="rounded border border-amber-800/60 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-200">
           该主机由云同步自动创建，不可删除；填写 SSH 凭据后即可连接。
@@ -225,32 +243,34 @@ export function HostForm({
         </div>
       )}
       {error && <div className="text-xs text-rose-400 break-all">{error}</div>}
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <button
-          type="button"
-          onClick={testConnection}
-          disabled={testing || busy}
-          className="rounded border border-sky-600 px-3 py-1 text-sky-300 hover:bg-ink-800 disabled:opacity-50"
-        >
-          {testing ? "测试中…" : "测试连接"}
-        </button>
-        <div className="flex gap-2">
+      {!embedded && (
+        <div className="flex items-center justify-between gap-2 pt-1">
           <button
             type="button"
-            onClick={onCancel}
-            className="rounded border border-ink-600 px-3 py-1 text-slate-300 hover:bg-ink-800"
+            onClick={testConnection}
+            disabled={testing || busy}
+            className="rounded border border-sky-600 px-3 py-1 text-sky-300 hover:bg-ink-800 disabled:opacity-50"
           >
-            取消
+            {testing ? "测试中…" : "测试连接"}
           </button>
-          <button
-            type="submit"
-            disabled={busy || testing}
-            className="rounded bg-sky-600 px-3 py-1 text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            {busy ? "保存中…" : "保存"}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded border border-ink-600 px-3 py-1 text-slate-300 hover:bg-ink-800"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={busy || testing}
+              className="rounded bg-sky-600 px-3 py-1 text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {busy ? "保存中…" : "保存"}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </form>
   );
 }
@@ -320,7 +340,7 @@ export function HostBatchForm({
     try {
       const updated: Host[] = [];
       for (const host of hosts) {
-        const saved = await invoke<Host>("update_host", {
+        const saved = await updateHost({
           hostRef: host.id,
           name: host.name,
           address: host.address,
@@ -335,7 +355,7 @@ export function HostBatchForm({
       }
       await onSaved(updated);
     } catch (err) {
-      setError(String(err));
+      setError(toErrorMessage(err));
     } finally {
       setBusy(false);
     }

@@ -5,7 +5,7 @@ export {
 } from "./message-center/context";
 export {
   MessageCenterPanel,
-  MessageCenterRail,
+  MessageCenterTrigger,
 } from "./message-center/MessageCenterUI";
 export type {
   AppMessage,

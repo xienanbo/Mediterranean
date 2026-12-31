@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use application::{App, EventBus, KnownHostsVerifier};
 use ports::{
-    ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer, GitOps,
-    GitRepoStore, HostKeyApprover, HostRepository, JenkinsApi, JenkinsStore, KnownHostsStore,
-    MessageStore, Notifier, RegistryProvider, RegistryStore,
+    ActivityStore, AlertStore, ApprovalStore, CloudProvider, CloudStore, Confirmer, GitLabApi,
+    GitLabStore, GitOps, GitRepoStore, HostKeyApprover, HostRepository, JenkinsApi, JenkinsStore,
+    KnownHostsStore, MessageStore, Notifier, RegistryProvider, RegistryStore,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -81,6 +81,8 @@ pub async fn build_app(
     let jenkins_store: Arc<dyn JenkinsStore> = store.clone();
     let jenkins_api: Arc<dyn JenkinsApi> = Arc::new(adapter_jenkins::HttpJenkins::new());
     let git_store: Arc<dyn GitRepoStore> = store.clone();
+    let gitlab_store: Arc<dyn GitLabStore> = store.clone();
+    let gitlab_api: Arc<dyn GitLabApi> = Arc::new(adapter_gitlab::HttpGitLab::new());
     let git_ops: Arc<dyn GitOps> = Arc::new(adapter_git::SystemGit::new());
     let notifiers: Vec<Arc<dyn Notifier>> = vec![
         Arc::new(adapter_notify::WebhookNotifier::new()),
@@ -107,6 +109,8 @@ pub async fn build_app(
         jenkins_store,
         jenkins_api,
         git_store,
+        gitlab_store,
+        gitlab_api,
         git_ops,
     );
     // Ensure previously synced cloud ECS get their auto-managed workbench hosts.

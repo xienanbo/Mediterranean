@@ -1,57 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
+import { toErrorMessage } from "./api/errors";
+import {
+  addAlertRule,
+  addNotificationChannel,
+  listAlertRules,
+  listAlerts,
+  listNotificationChannels,
+  removeAlertRule,
+  removeNotificationChannel,
+  sendTestAlert,
+  testNotificationChannel,
+} from "./api/alerts";
+import type {
+  AlertRecord,
+  AlertRule,
+  AlertTriggerResult,
+  NotificationChannel,
+} from "./api/types";
+import { useAsyncData } from "./hooks/useAsyncData";
+import { useConfirm } from "./ui/ConfirmProvider";
 import { useMessageNotifier } from "./MessageCenter";
 import { formatTime } from "./lib/format";
 import { btnCls, btnGhostCls, inputCls } from "./lib/ui";
-
-interface NotificationChannel {
-  id: string;
-  name: string;
-  kind: string;
-  url: string;
-  has_secret: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-interface AlertRule {
-  id: string;
-  name: string;
-  event_types: string[];
-  channel_ids: string[];
-  cooldown_seconds: number;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-interface AlertDelivery {
-  channel_id: string;
-  channel_name: string;
-  kind: string;
-  ok: boolean;
-  error: string | null;
-}
-
-interface AlertRecord {
-  id: string;
-  rule_id: string | null;
-  rule_name: string | null;
-  event_type: string;
-  severity: string;
-  title: string;
-  message: string;
-  dedup_key: string;
-  deliveries: AlertDelivery[];
-  created_at: string;
-}
-
-interface AlertTriggerResult {
-  event_type: string;
-  matched_rules: number;
-  suppressed: number;
-  alerts: AlertRecord[];
-}
 
 const EVENT_TYPES = [
   { value: "policy_denied", label: "策略拦截" },
@@ -74,12 +44,10 @@ const SEVERITY_STYLES: Record<string, string> = {
 };
 
 export default function AlertsView() {
-  const [channels, setChannels] = useState<NotificationChannel[]>([]);
-  const [rules, setRules] = useState<AlertRule[]>([]);
-  const [alerts, setAlerts] = useState<AlertRecord[]>([]);
+  const confirm = useConfirm();
   const notify = useMessageNotifier();
   const reportError = (title: string, err: unknown) => {
-    const text = String(err);
+    const text = toErrorMessage(err);
     notify({
       level: "error",
       title,
@@ -89,6 +57,29 @@ export default function AlertsView() {
       pageId: "alerts",
     });
   };
+  const {
+    data: alertData = { channels: [], rules: [], alerts: [] },
+    error: loadError,
+    reload: loadAll,
+  } = useAsyncData(
+    async () => {
+      const [ch, ru, al] = await Promise.all([
+        listNotificationChannels(),
+        listAlertRules(),
+        listAlerts(100),
+      ]);
+      return { channels: ch, rules: ru, alerts: al };
+    },
+    [],
+    {
+      initial: {
+        channels: [] as NotificationChannel[],
+        rules: [] as AlertRule[],
+        alerts: [] as AlertRecord[],
+      },
+    },
+  );
+  const { channels, rules, alerts } = alertData;
   const [busy, setBusy] = useState(false);
 
   const [showChannelForm, setShowChannelForm] = useState(false);
@@ -106,26 +97,11 @@ export default function AlertsView() {
 
   const [testMessage, setTestMessage] = useState("");
 
-  const loadAll = useCallback(async () => {
-    const [ch, ru, al] = await Promise.all([
-      invoke<NotificationChannel[]>("list_notification_channels"),
-      invoke<AlertRule[]>("list_alert_rules"),
-      invoke<AlertRecord[]>("list_alerts", { limit: 100 }),
-    ]);
-    setChannels(ch);
-    setRules(ru);
-    setAlerts(al);
-  }, []);
-
-  useEffect(() => {
-    loadAll().catch((err) => reportError("加载预警数据失败", err));
-  }, [loadAll]);
-
   async function submitChannel(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      const channel = await invoke<NotificationChannel>("add_notification_channel", {
+      const channel = await addNotificationChannel({
         name: chName,
         kind: chKind,
         url: chUrl,
@@ -151,10 +127,19 @@ export default function AlertsView() {
   }
 
   async function removeChannel(channel: NotificationChannel) {
-    if (!confirm(`确定删除通知渠道「${channel.name}」？其签名密钥也会被删除。`)) return;
+    if (
+      !(await confirm({
+        title: "删除通知渠道",
+        message: `确定删除通知渠道「${channel.name}」？其签名密钥也会被删除。`,
+        confirmLabel: "删除",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setBusy(true);
     try {
-      await invoke("remove_notification_channel", { channelRef: channel.id });
+      await removeNotificationChannel(channel.id);
       await loadAll();
       notify({
         level: "success",
@@ -173,10 +158,7 @@ export default function AlertsView() {
   async function testChannel(channel: NotificationChannel) {
     setBusy(true);
     try {
-      const record = await invoke<AlertRecord>("test_notification_channel", {
-        channelRef: channel.id,
-        message: testMessage.trim() || null,
-      });
+      const record = await testNotificationChannel(channel.id, testMessage.trim() || null);
       const delivery = record.deliveries[0];
       if (delivery?.ok) {
         notify({
@@ -233,7 +215,7 @@ export default function AlertsView() {
     }
     setBusy(true);
     try {
-      const rule = await invoke<AlertRule>("add_alert_rule", {
+      const rule = await addAlertRule({
         name: ruleName,
         eventTypes: ruleEvents,
         channelIds: ruleChannels,
@@ -258,10 +240,19 @@ export default function AlertsView() {
   }
 
   async function removeRule(rule: AlertRule) {
-    if (!confirm(`确定删除预警规则「${rule.name}」？`)) return;
+    if (
+      !(await confirm({
+        title: "删除预警规则",
+        message: `确定删除预警规则「${rule.name}」？`,
+        confirmLabel: "删除",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setBusy(true);
     try {
-      await invoke("remove_alert_rule", { ruleRef: rule.id });
+      await removeAlertRule(rule.id);
       await loadAll();
       notify({
         level: "success",
@@ -280,9 +271,7 @@ export default function AlertsView() {
   async function sendTestThroughRules() {
     setBusy(true);
     try {
-      const result = await invoke<AlertTriggerResult>("send_test_alert", {
-        message: testMessage.trim() || null,
-      });
+      const result: AlertTriggerResult = await sendTestAlert(testMessage.trim() || null);
       const lines = [
         `测试事件：命中规则 ${result.matched_rules} 条，冷却抑制 ${result.suppressed} 条，生成预警 ${result.alerts.length} 条`,
       ];
@@ -323,12 +312,18 @@ export default function AlertsView() {
           </div>
         </div>
         <button
-          onClick={() => loadAll().catch((e) => reportError("加载预警数据失败", e))}
+          onClick={() => void loadAll()}
           className={btnGhostCls}
         >
           刷新
         </button>
       </div>
+
+      {loadError && (
+        <div className="mb-3 rounded border border-rose-800 bg-rose-950/40 px-3 py-2 text-rose-300">
+          {loadError}
+        </div>
+      )}
 
       <section className="mb-5 rounded border border-ink-700 bg-ink-900 p-3">
         <div className="mb-2 flex items-center justify-between">

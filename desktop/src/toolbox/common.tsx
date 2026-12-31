@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { runModule } from "../api/terminal";
 
 export async function callModule<T>(
   hostRef: string,
@@ -6,12 +6,7 @@ export async function callModule<T>(
   name: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
-  return invoke<T>("run_module", {
-    hostRef,
-    name,
-    params,
-    sessionId: sessionId ?? null,
-  });
+  return runModule<T>(hostRef, sessionId, name, params);
 }
 
 export function joinPath(dir: string, name: string): string {

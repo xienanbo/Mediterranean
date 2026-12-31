@@ -1,71 +1,68 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import Toolbox from "./Toolbox";
-import CodeBlock, { formatTerminalTranscript } from "./CodeBlock";
-import CloudView from "./CloudView";
-import RegistryView from "./RegistryView";
-import ArchitectureView from "./ArchitectureView";
-import AlertsView from "./AlertsView";
-import ActivityView from "./ActivityView";
-import ReleaseView from "./ReleaseView";
+import { formatTerminalTranscript } from "./CodeBlock";
+import { respondPrompt as respondPromptApi } from "./api/approvals";
+import { listCloudAccounts } from "./api/cloud";
+import { toErrorMessage } from "./api/errors";
+import {
+  execCommand,
+  importSshConfig as importSshConfigApi,
+  listHosts,
+  listKnownHosts,
+  policyRules,
+  removeHost as removeHostApi,
+  removeKnownHost,
+} from "./api/hosts";
+import { listRegistrySources } from "./api/registry";
+import type {
+  ExecResult,
+  Host,
+  KnownHost,
+  PolicyRule,
+  PromptEvent,
+} from "./api/types";
+import { providerLabel } from "./cloud/model";
+import { useApprovals } from "./hooks/useApprovals";
+import { useGitLabProgress } from "./hooks/useGitLabProgress";
+import { useDataChanged } from "./hooks/useDataChanged";
+import { useUiContext } from "./hooks/useUiContext";
+import { gitLabSyncNotification } from "./lib/gitlab";
+import { notifyResourcesChanged } from "./lib/resourceEvents";
 import {
   MessageCenterProvider,
-  MessageCenterRail,
+  MessageCenterTrigger,
   useMessageNotifier,
 } from "./MessageCenter";
-import {
-  ContextMenu,
-  Modal,
-  SidebarPanel,
-  contextMenuPosition,
-  useResizableSidebar,
-} from "./Sidebar";
+import { ContextMenu, Modal, useResizableSidebar } from "./Sidebar";
 import { WindowControls } from "./shell/WindowControls";
 import { checkForAppUpdate } from "./shell/updater";
-import { HostForm, HostBatchForm } from "./workspace/HostForms";
-import { TerminalPane } from "./workspace/TerminalPane";
-import type { Host } from "./workspace/types";
+import { ConfirmProvider, useConfirm } from "./ui/ConfirmProvider";
+import { GlobalOverlayScrollbar } from "./ui/GlobalOverlayScrollbar";
+import { PageLoading } from "./ui/PageLoading";
+import { ApprovalModal } from "./workspace/ApprovalModal";
+import { GitLabProgressToast } from "./workspace/GitLabProgressToast";
+import { HostBatchForm } from "./workspace/HostForms";
+import { PromptModal } from "./workspace/PromptModal";
+import { useHostSelection } from "./workspace/useHostSelection";
+import ResourceSidebar from "./ResourceSidebar";
+import { useResourceActions } from "./workspace/useResourceActions";
+import { useSessions } from "./workspace/useSessions";
+import type { AddResourceKind } from "./AddCenter";
+import type { EditResourceSaved, EditResourceTarget } from "./ResourceEditDialog";
+import type { ResourceSelection } from "./resources";
 
-interface PolicyRule {
-  id: string;
-  description: string;
-  pattern: string;
-  effect: "deny" | "require_confirm";
-  hosts: string[];
-}
-
-interface KnownHost {
-  host: string;
-  port: number;
-  fingerprint: string;
-  updated_at: string;
-}
-
-interface ImportSummary {
-  path: string;
-  total_entries: number;
-  added: string[];
-  skipped: { name: string; reason: string }[];
-}
-
-interface ExecResult {
-  stdout: string;
-  stderr: string;
-  exit_code: number;
-}
-
-interface SessionTab {
-  id: string;
-  host: Host;
-}
-
-interface HostContextMenu {
-  host: Host;
-  x: number;
-  y: number;
-  multi: boolean;
-}
+const CloudView = lazy(() => import("./CloudView"));
+const RegistryView = lazy(() => import("./RegistryView"));
+const ArchitectureView = lazy(() => import("./ArchitectureView"));
+const AlertsView = lazy(() => import("./AlertsView"));
+const ActivityView = lazy(() => import("./ActivityView"));
+const ReleaseView = lazy(() => import("./ReleaseView"));
+const AddCenterDialog = lazy(() => import("./AddCenter"));
+const Toolbox = lazy(() => import("./Toolbox"));
+const ResourceEditDialog = lazy(() => import("./ResourceEditDialog"));
+const TerminalPane = lazy(() =>
+  import("./workspace/TerminalPane").then((module) => ({ default: module.TerminalPane })),
+);
 
 const RIGHT_MIN = 300;
 const RIGHT_MAX = 760;
@@ -85,89 +82,121 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
   return fallback;
 }
 
-function createTabId(): string {
-  try {
-    return crypto.randomUUID();
-  } catch {
-    return `tab-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+function editTargetKey(target: EditResourceTarget): string {
+  switch (target.kind) {
+    case "host":
+      return `host:${target.host.id}`;
+    case "cloud":
+      return `cloud:${target.account.id}`;
+    case "registry":
+      return `registry:${target.source.id}`;
+    case "git":
+      return `git:${target.repo.id}`;
+    case "gitlab":
+      return `gitlab:${target.account.id}`;
+    case "jenkins":
+      return `jenkins:${target.server.id}`;
   }
 }
 
-interface PromptEvent {
-  id: string;
-  kind: string;
-  title: string;
-  message: string;
-  host?: string;
-  command?: string;
-  rule_id?: string;
-  reason?: string;
+type AppView = "workspace" | "architecture" | "alerts" | "activity";
+
+function activePageIdFor(view: AppView, selection: ResourceSelection): string {
+  if (view !== "workspace") return view;
+  switch (selection.kind) {
+    case "cloud":
+      return "cloud";
+    case "registry":
+      return "registry";
+    case "gitlab":
+      return "gitlab";
+    case "jenkins":
+      return "jenkins";
+    default:
+      return "workspace";
+  }
 }
-
-interface ApprovalRequest {
-  id: string;
-  kind: string;
-  target: string;
-  command: string;
-  rule_id: string;
-  reason: string;
-  status: string;
-  created_at: number;
-  expires_at: number;
-  decided_at?: number | null;
-  decided_via?: string | null;
-  consumed_at?: number | null;
-}
-
-
-
-
 
 function AppContent() {
   const [hosts, setHosts] = useState<Host[]>([]);
-  const [tabs, setTabs] = useState<SessionTab[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [showAdd, setShowAdd] = useState(false);
-  const [editingHost, setEditingHost] = useState<Host | null>(null);
-  const [selectedHostIds, setSelectedHostIds] = useState<string[]>([]);
-  const [showBatchEdit, setShowBatchEdit] = useState(false);
-  const [contextMenu, setContextMenu] = useState<HostContextMenu | null>(null);
-  const [view, setView] = useState<
-    "workspace" | "cloud" | "registry" | "release" | "architecture" | "alerts" | "activity"
-  >("workspace");
+  const [showAddCenter, setShowAddCenter] = useState(false);
+  const [editTarget, setEditTarget] = useState<EditResourceTarget | null>(null);
+  const [selection, setSelection] = useState<ResourceSelection>({ kind: "host" });
+  const [view, setView] = useState<AppView>("workspace");
   const [prompt, setPrompt] = useState<PromptEvent | null>(null);
-  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
-  const [approvalBusy, setApprovalBusy] = useState(false);
   const [rules, setRules] = useState<PolicyRule[] | null>(null);
   const [knownHosts, setKnownHosts] = useState<KnownHost[] | null>(null);
-  const notify = useMessageNotifier();
-  const reportError = (title: string, err: unknown) => {
-    const text = String(err);
-    notify({
-      level: "error",
-      title,
-      summary: text.slice(0, 90),
-      content: text,
-      page: "工作台",
-      pageId: "workspace",
-    });
-  };
-
   const [showExec, setShowExec] = useState(false);
   const [showToolbox, setShowToolbox] = useState(false);
-  const [sessionIds, setSessionIds] = useState<Record<string, string | null>>({});
   const [execCmd, setExecCmd] = useState("");
   const [execBusy, setExecBusy] = useState(false);
   const [rightWidth, setRightWidth] = useState(() =>
     readStoredWidth(RIGHT_WIDTH_KEY, 480, RIGHT_MIN, RIGHT_MAX),
   );
-  const terminalWriters = useRef<Record<string, (data: string) => void>>({});
-  const hostClickTimer = useRef<number | null>(null);
-  const suppressHostClickRef = useRef(false);
+  const notify = useMessageNotifier();
+  const confirm = useConfirm();
+  const reportError = useCallback(
+    (title: string, err: unknown) => {
+      const text = toErrorMessage(err);
+      notify({
+        level: "error",
+        title,
+        summary: text.slice(0, 90),
+        content: text,
+        page: "工作台",
+        pageId: "workspace",
+      });
+    },
+    [notify],
+  );
+
+  const {
+    tabs,
+    activeId,
+    setActiveId,
+    sessionIds,
+    setSessionIds,
+    terminalWriters,
+    writeToTerminal,
+    createSession,
+    openHost,
+    closeTab,
+    updateHostInTabs,
+    updateHostsInTabs,
+    removeHostTabs,
+  } = useSessions();
+
+  const {
+    selectedHostIds,
+    setSelectedHostIds,
+    selectedHosts,
+    showBatchEdit,
+    setShowBatchEdit,
+    contextMenu,
+    setContextMenu,
+    handleSidebarHostClick,
+    handleSidebarHostDoubleClick,
+    handleSidebarHostContextMenu,
+    startHostDragSelect,
+  } = useHostSelection({ hosts, selection, setSelection, openHost, createSession });
+
+  const { progress: gitlabProgress, clear: clearGitLabProgress } = useGitLabProgress();
+  const { pendingApprovals, activeApproval, approvalBusy, respondApproval } = useApprovals(
+    notify,
+    reportError,
+  );
+  const { handleResourceAction } = useResourceActions({
+    selection,
+    setSelection,
+    editTarget,
+    setEditTarget,
+    notify,
+    reportError,
+    clearGitLabProgress,
+  });
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   const activeHost = activeTab?.host ?? null;
-  const selectedHosts = hosts.filter((host) => selectedHostIds.includes(host.id));
   const activeSessionId = activeId ? sessionIds[activeId] ?? null : null;
   const hasRightPanel = (showToolbox && !!activeHost) || rules !== null || knownHosts !== null;
   const leftSidebar = useResizableSidebar(
@@ -176,31 +205,26 @@ function AppContent() {
     hasRightPanel ? rightWidth : 0,
   );
   const leftWidth = leftSidebar.width;
-
-  const writeToTerminal = useCallback((tabId: string, text: string) => {
-    const writer = terminalWriters.current[tabId];
-    if (writer) {
-      writer(text);
-      return true;
-    }
-    return false;
-  }, []);
+  const activePageId = activePageIdFor(view, selection);
+  useUiContext(activePageId);
 
   const loadHosts = useCallback(async () => {
     try {
-      const list = await invoke<Host[]>("list_hosts");
+      const list = await listHosts();
       setHosts(list);
-      setSelectedHostIds((prev) =>
-        prev.filter((id) => list.some((host) => host.id === id)),
-      );
+      setSelectedHostIds((prev) => prev.filter((id) => list.some((host) => host.id === id)));
     } catch (err) {
       reportError("加载主机列表失败", err);
     }
-  }, [notify]);
+  }, [reportError, setSelectedHostIds]);
 
   useEffect(() => {
-    loadHosts();
+    void loadHosts();
   }, [loadHosts]);
+
+  useDataChanged(["cloud.assets"], () => {
+    void loadHosts();
+  });
 
   // 每次启动检测 GitHub Release 新版本，有更新则自动下载安装并重启。
   useEffect(() => {
@@ -211,34 +235,12 @@ function AppContent() {
   }, [notify]);
 
   useEffect(() => {
-    if (showBatchEdit && selectedHosts.length <= 1) {
-      setShowBatchEdit(false);
-    }
-  }, [showBatchEdit, selectedHosts.length]);
-
-  useEffect(() => {
     const unlisten = listen<PromptEvent>("prompt://request", (event) => {
       setPrompt(event.payload);
     });
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, []);
-
-  // 轮询 CLI/AI 通过审批队列发来的高风险确认请求（非本窗口发起）。
-  useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    const refresh = async () => {
-      try {
-        const list = await invoke<ApprovalRequest[]>("list_pending_approvals");
-        setPendingApprovals(list);
-      } catch {
-        /* ignore transient errors */
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 2000);
-    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -248,149 +250,6 @@ function AppContent() {
       /* ignore storage errors */
     }
   }, [rightWidth]);
-
-  function createSession(host: Host) {
-    const id = createTabId();
-    setTabs((prev) => [...prev, { id, host }]);
-    setActiveId(id);
-  }
-
-  function openHost(host: Host) {
-    const existing = tabs.find((tab) => tab.host.id === host.id);
-    if (existing) {
-      setActiveId(existing.id);
-    } else {
-      createSession(host);
-    }
-  }
-
-  function queueHostClick(host: Host) {
-    if (hostClickTimer.current !== null) {
-      window.clearTimeout(hostClickTimer.current);
-      hostClickTimer.current = null;
-    }
-    hostClickTimer.current = window.setTimeout(() => {
-      hostClickTimer.current = null;
-      openHost(host);
-    }, 300);
-  }
-
-  function cancelQueuedHostClick() {
-    if (hostClickTimer.current !== null) {
-      window.clearTimeout(hostClickTimer.current);
-      hostClickTimer.current = null;
-    }
-  }
-
-  function startHostDragSelect(
-    event: React.MouseEvent<HTMLLIElement>,
-    anchorIndex: number,
-  ) {
-    if (event.button !== 0) return;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const scroller = event.currentTarget.closest(
-      ".overflow-y-auto",
-    ) as HTMLElement | null;
-    let moved = false;
-    let lastX = startX;
-    let lastY = startY;
-    let latestIds: string[] = [];
-    let rafId = 0;
-
-    const indexAtPoint = (x: number, y: number): number | null => {
-      const el = document.elementFromPoint(x, y);
-      const li = el?.closest("[data-host-index]") as HTMLElement | null;
-      if (!li) return null;
-      const parsed = Number(li.dataset.hostIndex);
-      return Number.isInteger(parsed) ? parsed : null;
-    };
-
-    const updateSelectionAt = (x: number, y: number) => {
-      const current = indexAtPoint(x, y);
-      if (current === null) return;
-      const start = Math.min(anchorIndex, current);
-      const end = Math.max(anchorIndex, current);
-      latestIds = hosts.slice(start, end + 1).map((host) => host.id);
-      setSelectedHostIds(latestIds);
-    };
-
-    const tick = () => {
-      if (!moved) {
-        rafId = window.requestAnimationFrame(tick);
-        return;
-      }
-      if (scroller) {
-        const rect = scroller.getBoundingClientRect();
-        let delta = 0;
-        if (lastY < rect.top + 28) delta = -10;
-        else if (lastY > rect.bottom - 28) delta = 10;
-        if (delta !== 0) {
-          const before = scroller.scrollTop;
-          scroller.scrollTop += delta;
-          if (scroller.scrollTop !== before) updateSelectionAt(lastX, lastY);
-        }
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const onMove = (moveEvent: MouseEvent) => {
-      lastX = moveEvent.clientX;
-      lastY = moveEvent.clientY;
-      if (
-        !moved &&
-        Math.abs(moveEvent.clientX - startX) < 4 &&
-        Math.abs(moveEvent.clientY - startY) < 4
-      ) {
-        return;
-      }
-      if (!moved) {
-        moved = true;
-        document.body.style.userSelect = "none";
-        window.getSelection()?.removeAllRanges();
-      }
-      updateSelectionAt(moveEvent.clientX, moveEvent.clientY);
-    };
-
-    const onUp = () => {
-      window.cancelAnimationFrame(rafId);
-      document.body.style.userSelect = "";
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      if (moved) {
-        suppressHostClickRef.current = true;
-        window.setTimeout(() => {
-          suppressHostClickRef.current = false;
-        }, 0);
-        if (latestIds.length <= 1) setSelectedHostIds([]);
-      }
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    rafId = window.requestAnimationFrame(tick);
-  }
-
-  function closeTab(tabId: string) {
-    setTabs((prev) => {
-      const index = prev.findIndex((t) => t.id === tabId);
-      if (index < 0) return prev;
-      const remaining = prev.filter((t) => t.id !== tabId);
-      setActiveId((current) => {
-        if (current !== tabId) return current;
-        if (remaining.length === 0) return null;
-        const next = remaining[Math.min(index, remaining.length - 1)];
-        return next.id;
-      });
-      return remaining;
-    });
-    setSessionIds((prev) => {
-      if (!(tabId in prev)) return prev;
-      const next = { ...prev };
-      delete next[tabId];
-      return next;
-    });
-  }
 
   function startRightResize(event: React.MouseEvent) {
     event.preventDefault();
@@ -422,21 +281,9 @@ function AppContent() {
     const id = prompt.id;
     setPrompt(null);
     try {
-      await invoke("respond_prompt", { id, approved });
+      await respondPromptApi(id, approved);
     } catch (err) {
       reportError("响应确认请求失败", err);
-    }
-  }
-
-  async function respondApproval(approval: ApprovalRequest, approved: boolean) {
-    setApprovalBusy(true);
-    try {
-      await invoke("respond_approval", { id: approval.id, approved });
-      setPendingApprovals((prev) => prev.filter((item) => item.id !== approval.id));
-    } catch (err) {
-      reportError(approved ? "批准请求失败" : "拒绝请求失败", err);
-    } finally {
-      setApprovalBusy(false);
     }
   }
 
@@ -453,31 +300,25 @@ function AppContent() {
       });
       return;
     }
-    if (!confirm(`确定移除主机「${host.name}」？其保存的凭据也会被删除。`)) return;
+    if (
+      !(await confirm({
+        title: "移除主机",
+        message: `确定移除主机「${host.name}」？其保存的凭据也会被删除。`,
+        confirmLabel: "移除",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setContextMenu(null);
     try {
-      await invoke("remove_host", { hostRef: host.id });
-      if (editingHost?.id === host.id) setEditingHost(null);
-      setTabs((prev) => {
-        const removedIndex = prev.findIndex((t) => t.host.id === host.id);
-        const remaining = prev.filter((t) => t.host.id !== host.id);
-        setActiveId((current) => {
-          const currentTab = prev.find((t) => t.id === current);
-          if (currentTab?.host.id !== host.id) return current;
-          if (remaining.length === 0) return null;
-          const next = remaining[Math.min(Math.max(removedIndex, 0), remaining.length - 1)];
-          return next.id;
-        });
-        return remaining;
-      });
-      setSessionIds((prev) => {
-        const next: Record<string, string | null> = {};
-        for (const tab of tabs) {
-          if (tab.host.id !== host.id && tab.id in prev) next[tab.id] = prev[tab.id];
-        }
-        return next;
-      });
+      await removeHostApi(host.id);
+      if (editTarget?.kind === "host" && editTarget.host.id === host.id) {
+        setEditTarget(null);
+      }
+      removeHostTabs(host.id);
       await loadHosts();
+      notifyResourcesChanged();
       notify({
         level: "success",
         title: "主机已移除",
@@ -492,9 +333,7 @@ function AppContent() {
 
   async function importSshConfig() {
     try {
-      const summary = await invoke<ImportSummary>("import_ssh_config", {
-        file: null,
-      });
+      const summary = await importSshConfigApi(null);
       const lines = [
         `从 ${summary.path} 导入：${summary.total_entries} 条，新增 ${summary.added.length} 台，跳过 ${summary.skipped.length} 台`,
       ];
@@ -526,22 +365,26 @@ function AppContent() {
     setShowToolbox(false);
     setRules(null);
     try {
-      setKnownHosts(await invoke<KnownHost[]>("list_known_hosts"));
+      setKnownHosts(await listKnownHosts());
     } catch (err) {
       reportError("加载已知主机失败", err);
     }
   }
 
   async function forgetKnownHost(item: KnownHost) {
-    if (!confirm(`移除对 ${item.host}:${item.port} 的信任？下次连接会重新询问指纹。`)) {
+    if (
+      !(await confirm({
+        title: "移除主机信任",
+        message: `移除对 ${item.host}:${item.port} 的信任？下次连接会重新询问指纹。`,
+        confirmLabel: "移除",
+        danger: true,
+      }))
+    ) {
       return;
     }
     try {
-      await invoke("remove_known_host", {
-        host: item.host,
-        port: item.port,
-      });
-      setKnownHosts(await invoke<KnownHost[]>("list_known_hosts"));
+      await removeKnownHost(item.host, item.port);
+      setKnownHosts(await listKnownHosts());
       notify({
         level: "success",
         title: "已移除主机信任",
@@ -562,7 +405,7 @@ function AppContent() {
     setShowToolbox(false);
     setKnownHosts(null);
     try {
-      setRules(await invoke<PolicyRule[]>("policy_rules"));
+      setRules(await policyRules());
     } catch (err) {
       reportError("加载策略规则失败", err);
     }
@@ -575,7 +418,7 @@ function AppContent() {
     const targetTabId = activeId;
     setExecBusy(true);
     try {
-      const res = await invoke<ExecResult>("exec_command", {
+      const res: ExecResult = await execCommand({
         hostRef: activeHost.id,
         command,
         sessionId: activeSessionId,
@@ -587,6 +430,7 @@ function AppContent() {
         res.exit_code,
       );
       if (!targetTabId || !writeToTerminal(targetTabId, transcript)) {
+        // eslint-disable-next-line no-control-regex
         const plain = transcript.replace(/\x1b\[[0-9;]*m/g, "");
         notify({
           level: res.exit_code === 0 ? "info" : "warning",
@@ -599,7 +443,7 @@ function AppContent() {
       }
       setExecCmd("");
     } catch (err) {
-      const message = String(err);
+      const message = toErrorMessage(err);
       if (targetTabId) {
         writeToTerminal(targetTabId, `\r\n\x1b[31m$ ${command}\r\n${message}\x1b[0m\r\n`);
       } else {
@@ -607,6 +451,55 @@ function AppContent() {
       }
     } finally {
       setExecBusy(false);
+    }
+  }
+
+  async function navigatePage(pageId: string) {
+    if (pageId === "workspace") {
+      setView("workspace");
+      return;
+    }
+    if (pageId === "architecture" || pageId === "alerts" || pageId === "activity") {
+      setView(pageId);
+      return;
+    }
+    if (pageId === "cloud") {
+      setView("workspace");
+      try {
+        const list = await listCloudAccounts();
+        if (list[0]) {
+          setSelection({
+            kind: "cloud",
+            accountId: list[0].id,
+            resourceType: null,
+            itemKey: null,
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (pageId === "registry") {
+      setView("workspace");
+      try {
+        const list = await listRegistrySources();
+        if (list[0]) {
+          setSelection({ kind: "registry", sourceId: list[0].id, page: "services" });
+        }
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (pageId === "gitlab" || pageId === "release") {
+      setView("workspace");
+      setSelection({ kind: "gitlab", repoId: null });
+      return;
+    }
+    if (pageId === "jenkins") {
+      setView("workspace");
+      setSelection({ kind: "jenkins", groupKey: null, jobId: null });
     }
   }
 
@@ -644,36 +537,6 @@ function AppContent() {
               工作台
             </button>
             <button
-              onClick={() => setView("cloud")}
-              className={`rounded px-2.5 py-1 ${
-                view === "cloud"
-                  ? "bg-ink-700 text-sky-300"
-                  : "text-slate-400 hover:bg-ink-800"
-              }`}
-            >
-              云平台
-            </button>
-            <button
-              onClick={() => setView("registry")}
-              className={`rounded px-2.5 py-1 ${
-                view === "registry"
-                  ? "bg-ink-700 text-sky-300"
-                  : "text-slate-400 hover:bg-ink-800"
-              }`}
-            >
-              注册配置中心
-            </button>
-            <button
-              onClick={() => setView("release")}
-              className={`rounded px-2.5 py-1 ${
-                view === "release"
-                  ? "bg-ink-700 text-sky-300"
-                  : "text-slate-400 hover:bg-ink-800"
-              }`}
-            >
-              发版与代码
-            </button>
-            <button
               onClick={() => setView("architecture")}
               className={`rounded px-2.5 py-1 ${
                 view === "architecture"
@@ -705,200 +568,54 @@ function AppContent() {
             </button>
           </nav>
         </div>
+        <MessageCenterTrigger onNavigatePage={navigatePage} />
         <WindowControls />
       </header>
 
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <MessageCenterRail
-          onNavigatePage={(pageId) => {
-            const pages = [
-              "workspace",
-              "cloud",
-              "registry",
-              "release",
-              "architecture",
-              "alerts",
-              "activity",
-            ];
-            if (pages.includes(pageId)) {
-              setView(pageId as typeof view);
-            }
-          }}
-        />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {view === "cloud" ? (
-        <CloudView />
-      ) : view === "registry" ? (
-        <RegistryView />
-      ) : view === "release" ? (
-        <ReleaseView />
-      ) : view === "architecture" ? (
-        <ArchitectureView />
-      ) : view === "alerts" ? (
-        <AlertsView />
-      ) : view === "activity" ? (
-        <ActivityView />
-      ) : (
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <SidebarPanel
-          title="主机"
-          width={leftWidth}
-          resizerTitle="拖动调整左侧主机栏宽度"
-          onResizeStart={leftSidebar.startResize}
-          actions={
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => loadHosts()}
-                className="rounded border border-ink-600 px-2 py-1 text-xs text-slate-300 hover:bg-ink-800"
-                title="重新加载主机列表"
-              >
-                刷新
-              </button>
-              <button
-                onClick={importSshConfig}
-                className="rounded border border-ink-600 px-2 py-1 text-xs text-slate-300 hover:bg-ink-800"
-                title="从 ~/.ssh/config 导入主机"
-              >
-                导入
-              </button>
-              <button
-                onClick={() => {
-                  setEditingHost(null);
-                  setShowAdd(true);
-                }}
-                className="rounded bg-sky-600 px-2 py-1 text-xs text-white hover:bg-sky-500"
-              >
-                + 添加
-              </button>
-            </div>
-          }
-        >
-
-            {hosts.length === 0 && !showAdd && (
-              <div className="px-2 py-6 text-center text-xs text-slate-500">
-                还没有主机，点击「+ 添加」或「导入配置」录入。
-              </div>
-            )}
-            {selectedHostIds.length > 1 && (
-              <div className="mb-2 flex items-center justify-between gap-2 rounded border border-sky-800/60 bg-sky-950/40 px-2 py-1 text-[11px] text-sky-200">
-                <span>已选中 {selectedHostIds.length} 台主机，右键可批量编辑</span>
-                <button
-                  onClick={() => setSelectedHostIds([])}
-                  className="shrink-0 text-slate-400 hover:text-slate-200"
-                >
-                  取消
-                </button>
-              </div>
-            )}
-            <ul className="space-y-1.5">
-              {hosts.map((host, index) => {
-                const hostTabs = tabs.filter((t) => t.host.id === host.id);
-                const active = activeHost?.id === host.id;
-                const open = hostTabs.length > 0;
-                const multiSelected = selectedHostIds.includes(host.id);
-                return (
-                  <li
-                    key={host.id}
-                    data-host-index={index}
-                    onMouseDown={(event) => startHostDragSelect(event, index)}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      const multi =
-                        selectedHostIds.length > 1 &&
-                        selectedHostIds.includes(host.id);
-                      if (!multi && selectedHostIds.length > 0) {
-                        setSelectedHostIds([]);
-                      }
-                      setContextMenu({
-                        host,
-                        multi,
-                        ...contextMenuPosition(event, multi ? 164 : 132),
-                      });
-                    }}
-                    className={`group rounded border px-2.5 py-2 text-xs ${
-                      multiSelected
-                        ? "border-sky-500 bg-sky-950/50 ring-1 ring-sky-500/40"
-                        : active
-                          ? "border-sky-500 bg-ink-800"
-                          : "border-ink-700 bg-ink-900 hover:border-ink-600 hover:bg-ink-800/60"
-                    }`}
-                  >
-                    <button
-                      className="w-full min-w-0 text-left"
-                      onClick={(event) => {
-                        if (suppressHostClickRef.current) {
-                          suppressHostClickRef.current = false;
-                          event.preventDefault();
-                          return;
-                        }
-                        if (event.detail === 1) {
-                          setSelectedHostIds([]);
-                          queueHostClick(host);
-                        } else {
-                          cancelQueuedHostClick();
-                        }
-                      }}
-                      onDoubleClick={(event) => {
-                        if (suppressHostClickRef.current) {
-                          suppressHostClickRef.current = false;
-                          event.preventDefault();
-                          return;
-                        }
-                        event.preventDefault();
-                        setSelectedHostIds([]);
-                        cancelQueuedHostClick();
-                        createSession(host);
-                      }}
-                      title="单击切换已有会话，双击打开新会话；按住左键上下拖拽可多选，右键编辑/批量编辑/移除"
-                    >
-                      <div className="flex items-center gap-1.5 truncate font-medium text-slate-200">
-                        {open && (
-                          <span
-                            className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                              active ? "bg-emerald-400" : "bg-slate-500"
-                            }`}
-                          />
-                        )}
-                        <span className="truncate">{host.name}</span>
-                        {open && hostTabs.length > 1 && (
-                          <span className="ml-auto shrink-0 rounded bg-ink-700 px-1.5 py-0.5 text-[10px] font-normal text-slate-400">
-                            {hostTabs.length} 个会话
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 truncate text-slate-500">
-                        <span className="truncate">
-                          {host.username}@{host.address}:{host.port}
-                        </span>
-                        {host.managed_by === "cloud" && (
-                          <span
-                            className="shrink-0 rounded bg-emerald-950/70 px-1 py-0.5 text-[9px] text-emerald-300"
-                            title={`云同步自动创建（${host.cloud_provider ?? "cloud"}），不可删除`}
-                          >
-                            云端自动
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                    {host.tags.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {host.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded bg-ink-700 px-1.5 py-0.5 text-[10px] text-slate-400"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          
-        </SidebarPanel>
-
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {view === "architecture" ? (
+          <Suspense fallback={<PageLoading />}>
+            <ArchitectureView />
+          </Suspense>
+        ) : view === "alerts" ? (
+          <Suspense fallback={<PageLoading />}>
+            <AlertsView />
+          </Suspense>
+        ) : view === "activity" ? (
+          <Suspense fallback={<PageLoading />}>
+            <ActivityView />
+          </Suspense>
+        ) : (
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <ResourceSidebar
+              width={leftWidth}
+              onResizeStart={leftSidebar.startResize}
+              selection={selection}
+              onSelect={setSelection}
+              onOpenAddCenter={() => setShowAddCenter(true)}
+              onResourceAction={(action, target) =>
+                void handleResourceAction(action, target)
+              }
+              hosts={hosts}
+              tabs={tabs}
+              activeHostId={activeHost?.id ?? null}
+              selectedHostIds={selectedHostIds}
+              onSelectHostGroup={() => setSelection({ kind: "host" })}
+              onHostClick={handleSidebarHostClick}
+              onHostDoubleClick={handleSidebarHostDoubleClick}
+              onHostMouseDown={startHostDragSelect}
+              onHostContextMenu={handleSidebarHostContextMenu}
+              onClearHostSelection={() => setSelectedHostIds([])}
+              onRefreshHosts={() => void loadHosts()}
+              onImportSsh={() => void importSshConfig()}
+            />
+            <div
+              className={
+                selection.kind === "host"
+                  ? "flex min-h-0 min-w-0 flex-1"
+                  : "hidden"
+              }
+            >
         <main className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex shrink-0 items-stretch border-b border-ink-700 bg-ink-900 text-xs">
             <div className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto px-2 pt-1.5">
@@ -1043,23 +760,29 @@ function AppContent() {
                         className="min-h-0 min-w-0 flex-1 overflow-hidden bg-ink-950"
                         style={{ display: tab.id === activeId ? "block" : "none" }}
                       >
-                        <TerminalPane
-                          host={tab.host}
-                          active={tab.id === activeId}
-                          onSessionId={(sid) =>
-                            setSessionIds((prev) => {
-                              if ((prev[tab.id] ?? null) === sid) return prev;
-                              return { ...prev, [tab.id]: sid };
-                            })
+                        <Suspense
+                          fallback={
+                            <div className="p-4 text-xs text-slate-500">加载终端…</div>
                           }
-                          registerWriter={(writer) => {
-                            if (writer) {
-                              terminalWriters.current[tab.id] = writer;
-                            } else {
-                              delete terminalWriters.current[tab.id];
+                        >
+                          <TerminalPane
+                            host={tab.host}
+                            active={tab.id === activeId}
+                            onSessionId={(sid) =>
+                              setSessionIds((prev) => {
+                                if ((prev[tab.id] ?? null) === sid) return prev;
+                                return { ...prev, [tab.id]: sid };
+                              })
                             }
-                          }}
-                        />
+                            registerWriter={(writer) => {
+                              if (writer) {
+                                terminalWriters.current[tab.id] = writer;
+                              } else {
+                                delete terminalWriters.current[tab.id];
+                              }
+                            }}
+                          />
+                        </Suspense>
                       </div>
                     ))}
                   </div>
@@ -1094,15 +817,17 @@ function AppContent() {
             className="relative z-10 shrink-0 overflow-y-auto border-l border-ink-700 bg-ink-900 p-3 text-xs"
             style={{ width: rightWidth }}
           >
-            <Toolbox
-              key={activeId ?? activeHost.id}
-              host={activeHost}
-              sessionId={activeSessionId}
-              onTerminalOutput={(text) => {
-                if (activeId) writeToTerminal(activeId, text);
-              }}
-              onClose={() => setShowToolbox(false)}
-            />
+            <Suspense fallback={<PageLoading />}>
+              <Toolbox
+                key={activeId ?? activeHost.id}
+                host={activeHost}
+                sessionId={activeSessionId}
+                onTerminalOutput={(text) => {
+                  if (activeId) writeToTerminal(activeId, text);
+                }}
+                onClose={() => setShowToolbox(false)}
+              />
+            </Suspense>
           </aside>
         )}
 
@@ -1199,44 +924,164 @@ function AppContent() {
             </ul>
           </aside>
         )}
-      </div>
-      )}
-        </div>
+            </div>
+            {selection.kind === "cloud" && (
+              <Suspense fallback={<PageLoading />}>
+              <CloudView
+                accountId={selection.accountId}
+                resourceType={selection.resourceType}
+                selectedItemKey={selection.itemKey}
+                onSelectItem={(type, key) =>
+                  setSelection({
+                    kind: "cloud",
+                    accountId: selection.accountId,
+                    resourceType: type,
+                    itemKey: key,
+                  })
+                }
+              />
+              </Suspense>
+            )}
+            {selection.kind === "registry" && (
+              <Suspense fallback={<PageLoading />}>
+                <RegistryView sourceId={selection.sourceId} page={selection.page} />
+              </Suspense>
+            )}
+            {selection.kind === "gitlab" && (
+              <Suspense fallback={<PageLoading />}>
+                <ReleaseView mode="gitlab" selectedRepoId={selection.repoId} />
+              </Suspense>
+            )}
+            {selection.kind === "jenkins" && (
+              <Suspense fallback={<PageLoading />}>
+                <ReleaseView
+                  mode="jenkins"
+                  selectedGroupKey={selection.groupKey}
+                  selectedJobId={selection.jobId}
+                  onSelectJob={(jobId, groupKey) =>
+                    setSelection({ kind: "jenkins", groupKey, jobId })
+                  }
+                />
+              </Suspense>
+            )}
+          </div>
+        )}
       </div>
 
-      {showAdd && (
-        <Modal title="添加主机" onClose={() => setShowAdd(false)}>
-          <HostForm
-            mode="add"
-            onSaved={async () => {
-              setShowAdd(false);
-              await loadHosts();
+      {gitlabProgress && <GitLabProgressToast progress={gitlabProgress} />}
+
+      {showAddCenter && (
+        <Suspense fallback={null}>
+          <AddCenterDialog
+            onClose={() => setShowAddCenter(false)}
+            onCreated={async (kind: AddResourceKind) => {
+              notifyResourcesChanged();
+              if (kind === "host") {
+                await loadHosts();
+              }
             }}
-            onCancel={() => setShowAdd(false)}
           />
-        </Modal>
+        </Suspense>
       )}
-      {editingHost && (
-        <Modal
-          title={`编辑主机：${editingHost.name}`}
-          onClose={() => setEditingHost(null)}
-        >
-          <HostForm
-            key={editingHost.id}
-            mode="edit"
-            host={editingHost}
-            onSaved={async (updated) => {
-              setTabs((prev) =>
-                prev.map((t) =>
-                  t.host.id === updated.id ? { ...t, host: updated } : t,
-                ),
-              );
-              setEditingHost(null);
+
+      {editTarget && (
+        <Suspense fallback={null}>
+        <ResourceEditDialog
+          key={editTargetKey(editTarget)}
+          target={editTarget}
+          onClose={() => setEditTarget(null)}
+          onSaved={async (result: EditResourceSaved) => {
+            setEditTarget(null);
+            if (result.kind === "host") {
+              const updated = result.value;
+              updateHostInTabs(updated);
               await loadHosts();
-            }}
-            onCancel={() => setEditingHost(null)}
-          />
-        </Modal>
+              notifyResourcesChanged();
+              notify({
+                level: "success",
+                title: "已更新主机",
+                summary: `「${updated.name}」${updated.username}@${updated.address}:${updated.port}`,
+                page: "工作台",
+                pageId: "workspace",
+              });
+            } else if (result.kind === "cloud") {
+              const updated = result.value;
+              notify({
+                level: "success",
+                title: "已更新云账号",
+                summary: `「${updated.name}」（${providerLabel(updated.provider)}）`,
+                page: "云平台",
+                pageId: "cloud",
+              });
+              notifyResourcesChanged();
+            } else if (result.kind === "registry") {
+              const updated = result.value;
+              notify({
+                level: "success",
+                title: "已更新注册中心",
+                summary: `「${updated.name}」（${updated.provider}）`,
+                page: "注册配置中心",
+                pageId: "registry",
+              });
+              notifyResourcesChanged();
+            } else if (result.kind === "git") {
+              const updated = result.value;
+              notify({
+                level: "success",
+                title: "已更新仓库",
+                summary: `「${updated.name}」`,
+                page: "GitLab",
+                pageId: "gitlab",
+              });
+              notifyResourcesChanged();
+            } else if (result.kind === "gitlab") {
+              const updated = result.value;
+              if (result.syncError) {
+                notify({
+                  level: "warning",
+                  title: "GitLab 账号已更新，但项目同步失败",
+                  summary: `「${updated.name}」已保存，同步失败：${result.syncError.slice(0, 80)}`,
+                  content: `GitLab 账号「${updated.name}」已更新，但同步项目失败：\n${result.syncError}`,
+                  page: "GitLab",
+                  pageId: "gitlab",
+                  key: `gitlab-edit-${updated.id}`,
+                });
+              } else if (result.sync) {
+                const notification = gitLabSyncNotification(result.sync);
+                notify({
+                  ...notification,
+                  title:
+                    result.sync.failed.length > 0
+                      ? "GitLab 账号已更新（部分项目失败）"
+                      : "GitLab 账号已更新",
+                  page: "GitLab",
+                  pageId: "gitlab",
+                  key: `gitlab-edit-${updated.id}`,
+                });
+              } else {
+                notify({
+                  level: "success",
+                  title: "已更新 GitLab 账号",
+                  summary: `「${updated.name}」${updated.url}`,
+                  page: "GitLab",
+                  pageId: "gitlab",
+                });
+              }
+              notifyResourcesChanged();
+            } else if (result.kind === "jenkins") {
+              const updated = result.value;
+              notify({
+                level: "success",
+                title: "已更新 Jenkins 服务器",
+                summary: `「${updated.name}」${updated.url}`,
+                page: "Jenkins",
+                pageId: "jenkins",
+              });
+              notifyResourcesChanged();
+            }
+          }}
+        />
+        </Suspense>
       )}
 
       {showBatchEdit && selectedHosts.length > 1 && (
@@ -1248,13 +1093,7 @@ function AppContent() {
             key={selectedHosts.map((h) => h.id).join(",")}
             hosts={selectedHosts}
             onSaved={async (updated) => {
-              const byId = new Map(updated.map((host) => [host.id, host]));
-              setTabs((prev) =>
-                prev.map((t) => {
-                  const next = byId.get(t.host.id);
-                  return next ? { ...t, host: next } : t;
-                }),
-              );
+              updateHostsInTabs(updated);
               setShowBatchEdit(false);
               setSelectedHostIds([]);
               await loadHosts();
@@ -1284,8 +1123,7 @@ function AppContent() {
                   label: "编辑主机",
                   separatorBefore: true,
                   onClick: () => {
-                    setShowAdd(false);
-                    setEditingHost(contextMenu.host);
+                    setEditTarget({ kind: "host", host: contextMenu.host });
                   },
                 },
             ...(contextMenu.host.managed_by === "cloud"
@@ -1301,165 +1139,15 @@ function AppContent() {
         />
       )}
 
-      {prompt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-ink-600 bg-ink-900 shadow-2xl">
-            <div className="flex items-center gap-3 border-b border-ink-700 bg-amber-950/30 px-5 py-3.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-base font-bold text-amber-300">
-                !
-              </span>
-              <div className="min-w-0">
-                <div className="text-base font-medium text-amber-300">
-                  {prompt.title}
-                </div>
-                <div className="text-[11px] text-amber-200/60">
-                  {prompt.kind === "confirm"
-                    ? "该命令命中高危规则，需要你确认后才会在当前主会话上执行"
-                    : "请确认是否继续"}
-                </div>
-              </div>
-            </div>
-            <div className="space-y-3 px-5 py-4 text-sm">
-              {prompt.kind === "confirm" && prompt.command ? (
-                <>
-                  <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-                    <div className="rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
-                      <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
-                        目标主机
-                      </div>
-                      <div className="truncate font-mono text-slate-200">
-                        {prompt.host ?? "-"}
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
-                      <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
-                        命中规则
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-rose-900/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
-                          {prompt.rule_id ?? "-"}
-                        </span>
-                        <span className="text-slate-300">
-                          {prompt.reason ?? ""}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="text-xs text-slate-400">
-                        即将执行的命令
-                      </span>
-                      <span className="rounded bg-rose-900/40 px-1.5 py-0.5 text-[10px] text-rose-300">
-                        高危需确认
-                      </span>
-                    </div>
-                    <CodeBlock
-                      code={prompt.command}
-                      mode="shell"
-                      maxHeightClass="max-h-64"
-                    />
-                  </div>
-                </>
-              ) : (
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-ink-700 bg-ink-950 p-3 font-mono text-xs leading-relaxed text-slate-300">
-                  {prompt.message}
-                </pre>
-              )}
-            </div>
-            <div className="flex items-center justify-end gap-2 border-t border-ink-700 bg-ink-950/60 px-5 py-3">
-              <button
-                onClick={() => respondPrompt(false)}
-                className="rounded-lg border border-ink-600 px-4 py-1.5 text-sm text-slate-300 hover:bg-ink-800"
-              >
-                拒绝
-              </button>
-              <button
-                onClick={() => respondPrompt(true)}
-                className="rounded-lg bg-amber-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-amber-500"
-              >
-                允许执行
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {prompt && <PromptModal prompt={prompt} onRespond={respondPrompt} />}
 
-      {pendingApprovals.length > 0 && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-amber-700/60 bg-ink-900 shadow-2xl">
-            <div className="flex items-center gap-3 border-b border-ink-700 bg-amber-950/30 px-5 py-3.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-base font-bold text-amber-300">
-                !
-              </span>
-              <div className="min-w-0">
-                <div className="text-base font-medium text-amber-300">
-                  CLI / AI 请求执行高危命令
-                </div>
-                <div className="text-[11px] text-amber-200/60">
-                  {pendingApprovals.length > 1
-                    ? `共有 ${pendingApprovals.length} 条待审批，逐条处理；批准后调用方需用 approval_id 重试同一条命令`
-                    : "批准后调用方需用 approval_id 重试同一条命令（5 分钟内有效，仅可使用一次）"}
-                </div>
-              </div>
-            </div>
-            <div className="space-y-3 px-5 py-4 text-sm">
-              <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-                <div className="rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
-                  <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
-                    目标主机
-                  </div>
-                  <div className="truncate font-mono text-slate-200">
-                    {pendingApprovals[0].target}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-ink-700 bg-ink-950 px-3 py-2">
-                  <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
-                    命中规则
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-rose-900/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
-                      {pendingApprovals[0].rule_id}
-                    </span>
-                    <span className="text-slate-300">{pendingApprovals[0].reason}</span>
-                  </div>
-                </div>
-              </div>
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-xs text-slate-400">即将执行的命令</span>
-                  <span className="rounded bg-rose-900/40 px-1.5 py-0.5 text-[10px] text-rose-300">
-                    高危需确认
-                  </span>
-                </div>
-                <CodeBlock
-                  code={pendingApprovals[0].command}
-                  mode="shell"
-                  maxHeightClass="max-h-64"
-                />
-              </div>
-              <div className="font-mono text-[10px] text-slate-500">
-                approval_id: {pendingApprovals[0].id}
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 border-t border-ink-700 bg-ink-950/60 px-5 py-3">
-              <button
-                disabled={approvalBusy}
-                onClick={() => void respondApproval(pendingApprovals[0], false)}
-                className="rounded-lg border border-ink-600 px-4 py-1.5 text-sm text-slate-300 hover:bg-ink-800 disabled:opacity-50"
-              >
-                拒绝
-              </button>
-              <button
-                disabled={approvalBusy}
-                onClick={() => void respondApproval(pendingApprovals[0], true)}
-                className="rounded-lg bg-amber-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-              >
-                允许执行
-              </button>
-            </div>
-          </div>
-        </div>
+      {activeApproval && (
+        <ApprovalModal
+          activeApproval={activeApproval}
+          pendingCount={pendingApprovals.length}
+          busy={approvalBusy}
+          onRespond={respondApproval}
+        />
       )}
     </div>
   );
@@ -1468,7 +1156,10 @@ function AppContent() {
 export default function App() {
   return (
     <MessageCenterProvider>
-      <AppContent />
+      <ConfirmProvider>
+        <GlobalOverlayScrollbar />
+        <AppContent />
+      </ConfirmProvider>
     </MessageCenterProvider>
   );
 }

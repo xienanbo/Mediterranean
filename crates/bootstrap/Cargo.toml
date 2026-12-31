@@ -21,6 +21,7 @@ mediterranean-adapter-registry-nacos.workspace = true
 mediterranean-adapter-notify.workspace = true
 mediterranean-adapter-jenkins.workspace = true
 mediterranean-adapter-git.workspace = true
+mediterranean-adapter-gitlab.workspace = true
 directories.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

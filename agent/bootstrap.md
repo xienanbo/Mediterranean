@@ -18,7 +18,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing htt
 
 可选参数（追加在 `& $env:TEMP\mediterranean-install.ps1` 后）：
 
-- `-Target claude|cursor|codex|generic|auto`：默认 `auto`（按本机已有的 `~/.claude`、`~/.cursor`、`~/.codex` 自动选择，都不存在时用 `generic`）。
+- `-Target claude|cursor|codex|generic|auto`：默认 `auto`（按本机已有的 `~/.claude`、`~/.cursor`、`~/.codex` 自动选择并全部配置，都不存在时用 `generic`）。
 - `-Scope user|project`：默认 `user`。
 - `-Version <x.y.z>`：默认最新 release。
 - `-SkipSetup`：只安装二进制并配置 PATH，不写技能/规则。
@@ -44,22 +44,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing htt
 
 如果第 2 步已自动执行过 setup，本步只做检查：
 
-1. （首次或需要重跑时）先预览：`mediterranean --json agent setup --target <target> --scope user --dry-run`，把将写入的文件路径告诉用户，征得同意后再去掉 `--dry-run` 运行。省略 `--target` 时自动检测。
-2. 检查：`mediterranean --json agent check`，确认 `stale` 为 `false`、`on_path` 为 `true`。
-3. 若 `on_path` 为 `false`：把 `on_path_binary` / 当前 PATH 情况告诉用户，请用户重开终端，或重新运行安装脚本修复 PATH。
+1. （首次或需要重跑时）先预览：`mediterranean agent setup --scope user --dry-run`，把将写入的文件路径告诉用户，征得同意后再去掉 `--dry-run` 运行。省略 `--target` 时自动检测所有已存在的客户端（claude/cursor/codex），都不存在时用 `generic`。
+2. 检查：`mediterranean agent check`，确认 `stale` 为 `false`、`on_path` 为 `true`。
+3. 若 `on_path` 为 `false`：阅读 `on_path_hint`，把应当重开终端还是修复 PATH 以及可直接执行的完整路径告诉用户。
 
 `agent setup` 写入的内容都带版本和标记，可重复运行覆盖（幂等）；以后 CLI 升级后重新运行即可同步（`agent check` 返回 `stale: true` 时会给出 `command`）。
 
-## 4. 了解能力（按需查阅，不要一次全部读入）
+## 4. 使用方式（默认原生模式，等同 ssh）
 
-- `mediterranean --json context` — 当前主机、资源数量、待审批请求、版本、数据目录、agent 状态
-- `mediterranean manifest` — 完整命令自描述（参数、风险、示例、敏感参数）
-- `mediterranean guide` — 主题指南列表；`mediterranean guide <topic>` — 详细说明
+- 单机：`mediterranean exec <主机> '<linux 命令>'` — stdout/stderr 原样返回，退出码等于远程命令退出码（连接类本地错误 255）。
+- 批量：`mediterranean exec 'prod-*' '<linux 命令>'` 或逗号列表 / `all` — 输出以 `==> 主机 <==` 分块（stderr 为 `==> 主机 (stderr) <==`）。
+- 主机列表过期或主机不存在时才运行 `mediterranean hosts`（每行一个主机名）；不要每次执行前都先取列表。
+- 命令参数以 `mediterranean manifest` / `mediterranean guide <topic>` 为准。
 
 ## 5. 关键安全约定（必须遵守）
 
-- 调用一律带 `--json`，按退出码处理结果。
-- 退出码 3（`confirmation_required`）：立即停下，把 `error.details`（主机、命令、规则、`approval_id`）交给用户；用户在桌面端确认，或在交互终端执行 `mediterranean approval approve <approval_id>` 后，用**同一条命令**加 `--approval <approval_id>` 重试。不得改写命令或绕过审批。
-- 退出码 4（`policy_denied`）：如实报告，禁止换写法规避策略。
+- 像操作 Linux 一样直接执行；退出码 3 表示需要人工审批（stderr 含主机、命令、`approval_id`），退出码 4 表示策略拒绝。
+- 退出码 3：立即停下，把 stderr 中的主机、命令、`approval_id` 交给用户；用户在桌面端确认，或在交互终端执行 `mediterranean approval approve <approval_id>` 后，用**同一条命令**加 `--approval <approval_id>` 重试（批量审批一次绑定当次全部主机）。不得改写命令或绕过审批。
+- 退出码 4：如实报告被拒绝的规则与原因，禁止改写、拆分或换写法规避策略。
 - **AI 不需要也不应该携带任何密钥**：已配置好的主机、云账号和注册表，CLI 会直接使用。新增凭据请让用户在桌面端填写，或使用 `--password-stdin` 等标准输入方式，禁止把密码写在命令行参数里。
-- 遇到未知主机指纹（`host_key_error`）：请用户在桌面端测试连接，或在交互终端运行 `mediterranean host test <host>` 确认指纹，不要自行修改 `known_hosts`。
+- 遇到未知主机指纹（`host_key_error` / 退出码 255）：请用户在桌面端测试连接，或在交互终端运行 `mediterranean host test <host>` 确认指纹，不要自行修改 `known_hosts`。

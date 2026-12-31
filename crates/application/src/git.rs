@@ -23,12 +23,25 @@ pub struct NewGitRepo {
     pub remote: Option<String>,
 }
 
+pub struct UpdateGitRepo {
+    pub name: String,
+    pub path: String,
+    pub service: Option<String>,
+    pub remote: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GitRepoWithStatus {
     #[serde(flatten)]
     pub repo: GitRepo,
     pub status: Option<GitStatus>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoCommitCount {
+    pub repo_id: String,
+    pub commits: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,6 +177,7 @@ impl App {
             path: path_text,
             service,
             remote,
+            account_id: None,
             created_at: now_ms(),
             last_fetch_at: None,
             last_fetch_ok: None,
@@ -171,6 +185,70 @@ impl App {
         };
         self.git_store.save_git_repo(&repo).await?;
         Ok(repo)
+    }
+
+    pub async fn update_git_repo(
+        &self,
+        reference: &str,
+        input: UpdateGitRepo,
+    ) -> Result<GitRepo, AppError> {
+        let existing = self.resolve_git_repo(reference).await?;
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AppError::InvalidInput("repo name is required".into()));
+        }
+        if name.eq_ignore_ascii_case(".") || name.contains(['/', '\\', ' ']) {
+            return Err(AppError::InvalidInput(format!(
+                "invalid repo name '{name}'"
+            )));
+        }
+        let path = normalize_repo_path(&input.path)?;
+        self.git_ops
+            .validate_repo(&path)
+            .await
+            .map_err(|e| AppError::Git(e.to_string()))?;
+        let existing_repos = self.git_store.list_git_repos().await?;
+        if existing_repos
+            .iter()
+            .any(|repo| repo.id != existing.id && repo.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(AppError::InvalidInput(format!(
+                "git repo '{name}' already exists"
+            )));
+        }
+        let path_text = path.to_string_lossy().into_owned();
+        if let Some(other) = existing_repos.iter().find(|repo| {
+            repo.id != existing.id && repo.path.eq_ignore_ascii_case(&path_text)
+        }) {
+            return Err(AppError::InvalidInput(format!(
+                "path '{}' is already registered as repo '{}'",
+                path_text, other.name
+            )));
+        }
+        let service = input
+            .service
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| name.clone());
+        let remote = input
+            .remote
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "origin".to_string());
+        let updated = GitRepo {
+            id: existing.id,
+            name,
+            path: path_text,
+            service,
+            remote,
+            account_id: existing.account_id,
+            created_at: existing.created_at,
+            last_fetch_at: existing.last_fetch_at,
+            last_fetch_ok: existing.last_fetch_ok,
+            last_fetch_error: existing.last_fetch_error,
+        };
+        self.git_store.save_git_repo(&updated).await?;
+        Ok(updated)
     }
 
     pub async fn list_git_repos(&self) -> Result<Vec<GitRepo>, AppError> {
@@ -193,20 +271,58 @@ impl App {
 
     pub async fn list_git_repos_with_status(&self) -> Result<Vec<GitRepoWithStatus>, AppError> {
         let repos = self.git_store.list_git_repos().await?;
-        let mut out = Vec::with_capacity(repos.len());
+        let mut set = tokio::task::JoinSet::new();
         for repo in repos {
-            let path = Path::new(&repo.path);
-            match self.git_ops.status(path).await {
-                Ok(status) => out.push(GitRepoWithStatus {
-                    repo,
-                    status: Some(status),
-                    error: None,
-                }),
-                Err(err) => out.push(GitRepoWithStatus {
-                    repo,
-                    status: None,
-                    error: Some(err.to_string()),
-                }),
+            let git_ops = self.git_ops.clone();
+            set.spawn(async move {
+                let path = PathBuf::from(&repo.path);
+                match git_ops.status(&path).await {
+                    Ok(status) => GitRepoWithStatus {
+                        repo,
+                        status: Some(status),
+                        error: None,
+                    },
+                    Err(err) => GitRepoWithStatus {
+                        repo,
+                        status: None,
+                        error: Some(err.to_string()),
+                    },
+                }
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(result) = set.join_next().await {
+            if let Ok(item) = result {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Commit counts per repository, computed concurrently. Used by the UI to
+    /// sort repositories by activity ("hot first") without blocking the list.
+    pub async fn list_git_repo_commit_counts(
+        &self,
+    ) -> Result<Vec<RepoCommitCount>, AppError> {
+        let repos = self.git_store.list_git_repos().await?;
+        let mut set = tokio::task::JoinSet::new();
+        for repo in repos {
+            let git_ops = self.git_ops.clone();
+            set.spawn(async move {
+                let commits = git_ops
+                    .commit_count(Path::new(&repo.path))
+                    .await
+                    .unwrap_or(0);
+                RepoCommitCount {
+                    repo_id: repo.id,
+                    commits,
+                }
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(result) = set.join_next().await {
+            if let Ok(item) = result {
+                out.push(item);
             }
         }
         Ok(out)
@@ -268,13 +384,14 @@ impl App {
                 repo.remote
             );
             let fetched_at = now_ms();
+            let auth = self.gitlab_git_auth(repo.account_id.as_deref()).await;
             let outcome: Result<(String, GitSyncResult), AppError> = if fast_forward {
-                match self.git_ops.sync(path, &repo.remote).await {
+                match self.git_ops.sync(path, &repo.remote, auth.as_ref()).await {
                     Ok(result) => Ok((result.fetch_output.clone(), result)),
                     Err(err) => Err(err.into()),
                 }
             } else {
-                match self.git_ops.fetch(path, &repo.remote).await {
+                match self.git_ops.fetch(path, &repo.remote, auth.as_ref()).await {
                     Ok(output) => Ok((
                         output.clone(),
                         GitSyncResult {

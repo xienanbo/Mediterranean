@@ -38,7 +38,7 @@ pub fn find_sidecar() -> Result<PathBuf, String> {
 pub fn ensure_cli_installed() -> Result<(), String> {
     let sidecar = find_sidecar()?;
     let mut cmd = Command::new(&sidecar);
-    cmd.args(["--json", "agent", "install", "--scope", "user"])
+    cmd.args(["agent", "install", "--scope", "user"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

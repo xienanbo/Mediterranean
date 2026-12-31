@@ -54,6 +54,126 @@ export interface CloudCostRecord {
   fetched_at: string;
 }
 
+export interface CloudBalanceItem {
+  account_type: string;
+  label: string;
+  amount: number;
+}
+
+export interface CloudBalance {
+  cash: number;
+  credit: number;
+  voucher: number;
+  deposit: number;
+  debt: number;
+  currency: string;
+  breakdown: CloudBalanceItem[];
+}
+
+export interface CloudDailyCost {
+  date: string;
+  amount: number;
+}
+
+export interface CloudCostSpike {
+  kind: string;
+  product: string;
+  date: string;
+  amount: number;
+  baseline: number;
+  delta: number;
+  ratio: number;
+  severity: string;
+  history: CloudDailyCost[];
+}
+
+export interface CloudRenewalItem {
+  resource_id: string;
+  name: string;
+  service_type: string;
+  resource_type: string;
+  spec: string | null;
+  region: string | null;
+  expire_time: string;
+  days_left: number;
+  auto_renew: boolean;
+  expire_policy: number | null;
+  expire_policy_label: string;
+  is_main: boolean;
+  price: number | null;
+  quote_error: string | null;
+}
+
+export interface CloudMonthlyCost {
+  period: string;
+  total: number;
+  by_product: CloudCostItem[];
+}
+
+export interface CloudResourceSpend {
+  resource_id: string;
+  name: string;
+  resource_type: string | null;
+  amount: number;
+  share: number;
+}
+
+export interface CloudBudgetLine {
+  label: string;
+  amount: number;
+  note: string;
+}
+
+export interface CloudBudgetEstimate {
+  lines: CloudBudgetLine[];
+  total: number;
+  note: string;
+}
+
+export interface CloudBalanceAdvice {
+  available: number;
+  daily_avg: number;
+  days_left: number | null;
+  next_30d_spend: number;
+  auto_renew_30d: number;
+  suggested_topup: number;
+  level: string;
+  message: string;
+}
+
+export interface CloudFinanceOverview {
+  schema_version: number;
+  account_id: string;
+  account_name: string;
+  provider: string;
+  currency: string;
+  fetched_at: string;
+  balance: CloudBalance | null;
+  balance_error: string | null;
+  balance_advice: CloudBalanceAdvice | null;
+  spikes: CloudCostSpike[];
+  daily_total: CloudDailyCost[];
+  prepaid_30d_total: number;
+  spike_last_date: string | null;
+  spike_last_total: number | null;
+  spike_baseline: number | null;
+  spike_error: string | null;
+  renewals: CloudRenewalItem[];
+  renewals_30d_total: number;
+  renewals_30d_auto_total: number;
+  renewals_30d_manual_total: number;
+  renewals_error: string | null;
+  renewal_quote_error: string | null;
+  monthly: CloudMonthlyCost[];
+  monthly_error: string | null;
+  budget_next_month: CloudBudgetEstimate | null;
+  budget_next_year: CloudBudgetEstimate | null;
+  ranking_products: CloudCostItem[];
+  ranking_resources: CloudResourceSpend[];
+  ranking_error: string | null;
+  errors: string[];
+}
+
 export interface CloudSyncResult {
   account_id: string;
   account_name: string;

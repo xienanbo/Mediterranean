@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ports::{
-    JenkinsApi, JenkinsBuildInfo, JenkinsChange, JenkinsConn, JenkinsJobInfo, PortError,
+    JenkinsApi, JenkinsBuildInfo, JenkinsChange, JenkinsConn, JenkinsJobConfigInfo,
+    JenkinsJobInfo, PortError,
 };
 use reqwest::Client;
 use serde_json::Value;
 
 const JOB_TREE: &str = "name,fullName,url,color,lastBuild[number,result,timestamp,duration],lastSuccessfulBuild[number,result,timestamp,duration],lastFailedBuild[number,result,timestamp,duration]";
+const VIEW_TREE: &str = "views[name,url,jobs[name,fullName,url]]";
 const BUILD_FIELDS: &str = "number,result,timestamp,duration,url,building,actions[parameters[name,value],lastBuiltRevision[SHA1,branch[name]],causes[shortDescription,userName]],changeSet[items[commitId,author[fullName],msg,comment]]";
 
 pub struct HttpJenkins {
@@ -124,6 +126,59 @@ impl HttpJenkins {
         }
     }
 
+    fn is_default_view(name: &str, url: &str) -> bool {
+        let lower = name.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "all" | "全部" | "all jobs" | "所有" | "my views" | "我的视图" | "全部项目"
+        ) || url.to_ascii_lowercase().contains("/view/all/")
+    }
+
+    /// Jenkins Dashboard views act as project groups in the tree. Map each job
+    /// to the first non-default view that contains it; leave unmatched jobs
+    /// empty so callers can apply a fallback group.
+    fn apply_view_groups(value: &Value, jobs: &mut [JenkinsJobInfo]) {
+        let Some(views) = value.get("views").and_then(|v| v.as_array()) else {
+            return;
+        };
+        for view in views {
+            let name = view
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            let url = view.get("url").and_then(|v| v.as_str()).unwrap_or_default();
+            if name.is_empty() || Self::is_default_view(name, url) {
+                continue;
+            }
+            let Some(view_jobs) = view.get("jobs").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for view_job in view_jobs {
+                let full_name = view_job
+                    .get("fullName")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let short_name = view_job
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                for job in jobs.iter_mut() {
+                    if !job.group.is_empty() {
+                        continue;
+                    }
+                    let matched = match full_name {
+                        Some(full) => full == job.full_name,
+                        None => !short_name.is_empty() && short_name == job.name,
+                    };
+                    if matched {
+                        job.group = name.to_string();
+                    }
+                }
+            }
+        }
+    }
+
     fn parse_job(job: &Value) -> JenkinsJobInfo {
         let name = job
             .get("name")
@@ -152,6 +207,7 @@ impl HttpJenkins {
         JenkinsJobInfo {
             name,
             full_name,
+            group: String::new(),
             url,
             color,
             last_build_number: build_number(last).or_else(|| build_number(success)),
@@ -339,6 +395,55 @@ fn params_clone(parameters: &BTreeMap<String, String>, keys: &[&str]) -> Option<
     None
 }
 
+fn extract_git_url(xml: &str) -> Option<String> {
+    let mut fallback: Option<String> = None;
+    let mut rest = xml;
+    while let Some(start) = rest.find("<url>") {
+        let after = &rest[start + 5..];
+        let Some(end) = after.find("</url>") else {
+            break;
+        };
+        let value = after[..end].trim();
+        if !value.is_empty() {
+            let lower = value.to_ascii_lowercase();
+            if lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("git@")
+                || lower.starts_with("ssh://")
+            {
+                if lower.ends_with(".git") {
+                    return Some(value.to_string());
+                }
+                fallback.get_or_insert_with(|| value.to_string());
+            }
+        }
+        rest = &after[end + 6..];
+    }
+    fallback
+}
+
+fn is_valid_ipv4(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    parts.len() == 4
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.len() <= 3
+                && p.chars().all(|c| c.is_ascii_digit())
+                && p.parse::<u16>().map(|n| n <= 255).unwrap_or(false)
+        })
+}
+
+fn extract_ipv4s(xml: &str) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for token in xml.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+        let token = token.trim_matches('.');
+        if is_valid_ipv4(token) {
+            set.insert(token.to_string());
+        }
+    }
+    set.into_iter().collect()
+}
+
 #[async_trait]
 impl JenkinsApi for HttpJenkins {
     async fn test_connection(&self, conn: &JenkinsConn) -> Result<String, PortError> {
@@ -368,6 +473,19 @@ impl JenkinsApi for HttpJenkins {
             .await?;
         let mut jobs = Vec::new();
         HttpJenkins::flatten_jobs(&value, &mut jobs);
+        if let Ok((views_value, _)) = self
+            .get_json(&client, conn, &url, Some(VIEW_TREE))
+            .await
+        {
+            HttpJenkins::apply_view_groups(&views_value, &mut jobs);
+        }
+        for job in &mut jobs {
+            if job.group.is_empty() {
+                if let Some((folder, _)) = job.full_name.rsplit_once('/') {
+                    job.group = folder.to_string();
+                }
+            }
+        }
         Ok(jobs)
     }
 
@@ -401,6 +519,39 @@ impl JenkinsApi for HttpJenkins {
         let url = format!("{base}{number}/api/json");
         let (value, _) = self.get_json(&client, conn, &url, Some(BUILD_FIELDS)).await?;
         Ok(HttpJenkins::parse_build(&value))
+    }
+
+    async fn get_job_config_info(
+        &self,
+        conn: &JenkinsConn,
+        job_url: &str,
+    ) -> Result<JenkinsJobConfigInfo, PortError> {
+        let client = self.client(conn)?;
+        let base = Self::job_base(conn, job_url);
+        let url = format!("{base}config.xml");
+        let response = client
+            .get(&url)
+            .basic_auth(&conn.username, Some(&conn.token))
+            .send()
+            .await
+            .map_err(|e| PortError::Jenkins(format!("request {url} failed: {e}")))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| PortError::Jenkins(format!("read {url} response: {e}")))?;
+        if !status.is_success() {
+            let snippet: String = body.chars().take(200).collect();
+            return Err(PortError::Jenkins(format!(
+                "Jenkins returned HTTP {} for {url}: {}",
+                status.as_u16(),
+                snippet.trim()
+            )));
+        }
+        Ok(JenkinsJobConfigInfo {
+            scm_url: extract_git_url(&body),
+            deploy_ips: extract_ipv4s(&body),
+        })
     }
 }
 

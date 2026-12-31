@@ -8,14 +8,15 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use domain::{
     ActivityRecord, AlertDelivery, AlertRecord, AlertRule, ApprovalRequest, AuthMethod,
-    CloudAccount, CloudCostItem, CloudCostRecord, CloudInstance, CloudResource, GitRepo, Host,
-    JenkinsJob, JenkinsServer, KnownHost, MessageActionMeta, MessageCounts, MessageFilter,
-    MessageLevel, MessageRecord, NotificationChannel, RegistryConfig, RegistrySource,
-    ServiceInstance,
+    CloudAccount, CloudCostItem, CloudCostRecord, CloudFinanceOverview, CloudInstance, CloudResource, GitEnvProfile,
+    GitLabAccount, GitRepo, Host, RepoEnvBranch, JenkinsJob, JenkinsServer, KnownHost, MessageActionMeta, MessageCounts,
+    MessageFilter, MessageLevel, MessageRecord, NotificationChannel, RegistryConfig,
+    RegistrySource, ServiceInstance,
 };
 use ports::{
-    ActivityStore, AlertStore, ApprovalStore, CloudStore, GitRepoStore, HostRepository,
-    JenkinsStore, KnownHostsStore, MessageStore, NewActivity, PortError, RegistryStore,
+    ActivityStore, AlertStore, ApprovalStore, CloudStore, GitLabStore, GitRepoStore,
+    HostRepository, JenkinsStore, KnownHostsStore, MessageStore, NewActivity, PortError,
+    RegistryStore,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
@@ -161,6 +162,17 @@ impl SqliteStore {
                 data_json TEXT NOT NULL,
                 fetched_at TEXT NOT NULL,
                 PRIMARY KEY (account_id, resource_type, resource_id)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS cloud_finance_cache (
+                account_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
             )",
         )
         .execute(&pool)
@@ -386,6 +398,7 @@ impl SqliteStore {
                 server_id TEXT NOT NULL,
                 name TEXT NOT NULL,
                 full_name TEXT NOT NULL,
+                group_name TEXT NOT NULL DEFAULT '',
                 url TEXT NOT NULL,
                 color TEXT,
                 service TEXT NOT NULL,
@@ -405,6 +418,19 @@ impl SqliteStore {
         .execute(&pool)
         .await
         .map_err(storage_err)?;
+        let jenkins_job_columns: BTreeSet<String> = sqlx::query("PRAGMA table_info(jenkins_jobs)")
+            .fetch_all(&pool)
+            .await
+            .map_err(storage_err)?
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        if !jenkins_job_columns.contains("group_name") {
+            sqlx::query("ALTER TABLE jenkins_jobs ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")
+                .execute(&pool)
+                .await
+                .map_err(storage_err)?;
+        }
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_jenkins_jobs_server
              ON jenkins_jobs(server_id, service, environment)",
@@ -419,10 +445,61 @@ impl SqliteStore {
                 path TEXT NOT NULL,
                 service TEXT NOT NULL,
                 remote TEXT NOT NULL DEFAULT 'origin',
+                account_id TEXT,
                 created_at INTEGER NOT NULL,
                 last_fetch_at INTEGER,
                 last_fetch_ok INTEGER,
                 last_fetch_error TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        let git_repo_columns: BTreeSet<String> = sqlx::query("PRAGMA table_info(git_repos)")
+            .fetch_all(&pool)
+            .await
+            .map_err(storage_err)?
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        if !git_repo_columns.contains("account_id") {
+            sqlx::query("ALTER TABLE git_repos ADD COLUMN account_id TEXT")
+                .execute(&pool)
+                .await
+                .map_err(storage_err)?;
+        }
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS gitlab_accounts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                url TEXT NOT NULL,
+                local_dir TEXT NOT NULL,
+                verify_tls INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS git_envs (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                domain TEXT NOT NULL DEFAULT '',
+                jenkins_env TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(storage_err)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS git_repo_env_branches (
+                repo_id TEXT NOT NULL,
+                env_id TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY(repo_id, env_id)
             )",
         )
         .execute(&pool)
@@ -755,6 +832,11 @@ impl CloudStore for SqliteStore {
             .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
+        sqlx::query("DELETE FROM cloud_finance_cache WHERE account_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
         let result = sqlx::query("DELETE FROM cloud_accounts WHERE id = ?")
             .bind(id)
             .execute(&mut *tx)
@@ -942,6 +1024,52 @@ impl CloudStore for SqliteStore {
                     by_product,
                     fetched_at: parse_time(&fetched_raw)?,
                 }))
+            }
+        }
+    }
+
+    async fn save_finance_overview(
+        &self,
+        account_id: &str,
+        overview: &CloudFinanceOverview,
+    ) -> Result<(), PortError> {
+        let payload = serde_json::to_string(overview)
+            .map_err(|e| PortError::Storage(format!("encode finance overview: {e}")))?;
+        sqlx::query(
+            "INSERT INTO cloud_finance_cache (account_id, payload_json, fetched_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(account_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                fetched_at = excluded.fetched_at",
+        )
+        .bind(account_id)
+        .bind(&payload)
+        .bind(overview.fetched_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn get_finance_overview(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<CloudFinanceOverview>, PortError> {
+        let row = sqlx::query("SELECT payload_json FROM cloud_finance_cache WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        match row {
+            None => Ok(None),
+            Some(row) => {
+                let raw: String = row.try_get("payload_json").map_err(storage_err)?;
+                match serde_json::from_str::<CloudFinanceOverview>(&raw) {
+                    Ok(overview) if overview.schema_version >= 3 => Ok(Some(overview)),
+                    // Stale cache from an older schema: treat as a cache miss
+                    // and let the caller refresh from the provider.
+                    _ => Ok(None),
+                }
             }
         }
     }
@@ -1854,6 +1982,10 @@ fn row_to_jenkins_job(row: &sqlx::sqlite::SqliteRow) -> Result<JenkinsJob, PortE
         server_id: row.try_get("server_id").map_err(storage_err)?,
         name: row.try_get("name").map_err(storage_err)?,
         full_name: row.try_get("full_name").map_err(storage_err)?,
+        group: row
+            .try_get::<Option<String>, _>("group_name")
+            .map_err(storage_err)?
+            .unwrap_or_default(),
         url: row.try_get("url").map_err(storage_err)?,
         color: row.try_get("color").map_err(storage_err)?,
         service: row.try_get("service").map_err(storage_err)?,
@@ -1959,16 +2091,17 @@ impl JenkinsStore for SqliteStore {
         for job in jobs {
             sqlx::query(
                 "INSERT INTO jenkins_jobs (
-                    id, server_id, name, full_name, url, color, service, environment,
+                    id, server_id, name, full_name, group_name, url, color, service, environment,
                     last_build_number, last_build_result, last_success_number, last_success_time,
                     last_success_duration_ms, last_failure_number, last_failure_time,
                     last_duration_ms, synced_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&job.id)
             .bind(&job.server_id)
             .bind(&job.name)
             .bind(&job.full_name)
+            .bind(&job.group)
             .bind(&job.url)
             .bind(&job.color)
             .bind(&job.service)
@@ -2022,6 +2155,7 @@ fn row_to_git_repo(row: &sqlx::sqlite::SqliteRow) -> Result<GitRepo, PortError> 
         path: row.try_get("path").map_err(storage_err)?,
         service: row.try_get("service").map_err(storage_err)?,
         remote: row.try_get("remote").map_err(storage_err)?,
+        account_id: row.try_get("account_id").map_err(storage_err)?,
         created_at: row.try_get("created_at").map_err(storage_err)?,
         last_fetch_at: row.try_get("last_fetch_at").map_err(storage_err)?,
         last_fetch_ok: row
@@ -2037,17 +2171,18 @@ impl GitRepoStore for SqliteStore {
     async fn save_git_repo(&self, repo: &GitRepo) -> Result<(), PortError> {
         sqlx::query(
             "INSERT INTO git_repos (
-                id, name, path, service, remote, created_at, last_fetch_at, last_fetch_ok, last_fetch_error
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, name, path, service, remote, account_id, created_at, last_fetch_at, last_fetch_ok, last_fetch_error
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name, path = excluded.path, service = excluded.service,
-               remote = excluded.remote",
+               remote = excluded.remote, account_id = excluded.account_id",
         )
         .bind(&repo.id)
         .bind(&repo.name)
         .bind(&repo.path)
         .bind(&repo.service)
         .bind(&repo.remote)
+        .bind(&repo.account_id)
         .bind(repo.created_at)
         .bind(repo.last_fetch_at)
         .bind(repo.last_fetch_ok.map(|v| if v { 1i64 } else { 0i64 }))
@@ -2091,6 +2226,15 @@ impl GitRepoStore for SqliteStore {
         Ok(Some(repo))
     }
 
+    async fn remove_git_repos_by_account(&self, account_id: &str) -> Result<usize, PortError> {
+        let result = sqlx::query("DELETE FROM git_repos WHERE account_id = ?")
+            .bind(account_id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(result.rows_affected() as usize)
+    }
+
     async fn update_git_fetch_state(
         &self,
         id: &str,
@@ -2109,6 +2253,223 @@ impl GitRepoStore for SqliteStore {
         .await
         .map_err(storage_err)?;
         Ok(())
+    }
+
+    async fn list_git_envs(&self) -> Result<Vec<GitEnvProfile>, PortError> {
+        let rows = sqlx::query("SELECT * FROM git_envs ORDER BY created_at ASC, name ASC")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_git_env).collect()
+    }
+
+    async fn save_git_env(&self, env: &GitEnvProfile) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO git_envs (id, name, domain, jenkins_env, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               domain = excluded.domain,
+               jenkins_env = excluded.jenkins_env",
+        )
+        .bind(&env.id)
+        .bind(&env.name)
+        .bind(&env.domain)
+        .bind(&env.jenkins_env)
+        .bind(env.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn remove_git_env(
+        &self,
+        reference: &str,
+    ) -> Result<Option<GitEnvProfile>, PortError> {
+        let row = sqlx::query(
+            "SELECT * FROM git_envs WHERE id = ? OR lower(name) = lower(?) LIMIT 1",
+        )
+        .bind(reference)
+        .bind(reference)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let env = row_to_git_env(&row)?;
+        sqlx::query("DELETE FROM git_envs WHERE id = ?")
+            .bind(&env.id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        sqlx::query("DELETE FROM git_repo_env_branches WHERE env_id = ?")
+            .bind(&env.id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(Some(env))
+    }
+
+    async fn list_repo_env_branches(
+        &self,
+        env_id: Option<&str>,
+    ) -> Result<Vec<RepoEnvBranch>, PortError> {
+        let rows = match env_id {
+            Some(id) => {
+                sqlx::query("SELECT * FROM git_repo_env_branches WHERE env_id = ? ORDER BY repo_id ASC")
+                    .bind(id)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(storage_err)?
+            }
+            None => sqlx::query("SELECT * FROM git_repo_env_branches ORDER BY env_id ASC, repo_id ASC")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage_err)?,
+        };
+        rows.iter().map(row_to_repo_env_branch).collect()
+    }
+
+    async fn set_repo_env_branch(
+        &self,
+        repo_id: &str,
+        env_id: &str,
+        branch: Option<&str>,
+        updated_at: i64,
+    ) -> Result<(), PortError> {
+        match branch.map(str::trim).filter(|b| !b.is_empty()) {
+            Some(branch) => {
+                sqlx::query(
+                    "INSERT INTO git_repo_env_branches (repo_id, env_id, branch, updated_at)
+                     VALUES (?, ?, ?, ?)
+                     ON CONFLICT(repo_id, env_id) DO UPDATE SET
+                       branch = excluded.branch,
+                       updated_at = excluded.updated_at",
+                )
+                .bind(repo_id)
+                .bind(env_id)
+                .bind(branch)
+                .bind(updated_at)
+                .execute(&self.pool)
+                .await
+                .map_err(storage_err)?;
+            }
+            None => {
+                sqlx::query(
+                    "DELETE FROM git_repo_env_branches WHERE repo_id = ? AND env_id = ?",
+                )
+                .bind(repo_id)
+                .bind(env_id)
+                .execute(&self.pool)
+                .await
+                .map_err(storage_err)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn row_to_git_env(row: &sqlx::sqlite::SqliteRow) -> Result<GitEnvProfile, PortError> {
+    Ok(GitEnvProfile {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        domain: row
+            .try_get::<Option<String>, _>("domain")
+            .map_err(storage_err)?
+            .unwrap_or_default(),
+        jenkins_env: row
+            .try_get::<Option<String>, _>("jenkins_env")
+            .map_err(storage_err)?
+            .unwrap_or_default(),
+        created_at: row.try_get("created_at").map_err(storage_err)?,
+    })
+}
+
+fn row_to_repo_env_branch(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<RepoEnvBranch, PortError> {
+    Ok(RepoEnvBranch {
+        repo_id: row.try_get("repo_id").map_err(storage_err)?,
+        env_id: row.try_get("env_id").map_err(storage_err)?,
+        branch: row.try_get("branch").map_err(storage_err)?,
+        updated_at: row.try_get("updated_at").map_err(storage_err)?,
+    })
+}
+
+fn row_to_gitlab_account(row: &sqlx::sqlite::SqliteRow) -> Result<GitLabAccount, PortError> {
+    Ok(GitLabAccount {
+        id: row.try_get("id").map_err(storage_err)?,
+        name: row.try_get("name").map_err(storage_err)?,
+        url: row.try_get("url").map_err(storage_err)?,
+        local_dir: row.try_get("local_dir").map_err(storage_err)?,
+        verify_tls: row
+            .try_get::<i64, _>("verify_tls")
+            .map_err(storage_err)?
+            != 0,
+        created_at: row.try_get("created_at").map_err(storage_err)?,
+    })
+}
+
+#[async_trait]
+impl GitLabStore for SqliteStore {
+    async fn save_gitlab_account(&self, account: &GitLabAccount) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO gitlab_accounts (id, name, url, local_dir, verify_tls, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name, url = excluded.url, local_dir = excluded.local_dir,
+               verify_tls = excluded.verify_tls",
+        )
+        .bind(&account.id)
+        .bind(&account.name)
+        .bind(&account.url)
+        .bind(&account.local_dir)
+        .bind(if account.verify_tls { 1i64 } else { 0i64 })
+        .bind(account.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn list_gitlab_accounts(&self) -> Result<Vec<GitLabAccount>, PortError> {
+        let rows = sqlx::query("SELECT * FROM gitlab_accounts ORDER BY created_at ASC")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        rows.iter().map(row_to_gitlab_account).collect()
+    }
+
+    async fn get_gitlab_account(
+        &self,
+        reference: &str,
+    ) -> Result<Option<GitLabAccount>, PortError> {
+        let row = sqlx::query(
+            "SELECT * FROM gitlab_accounts WHERE id = ? OR lower(name) = lower(?) LIMIT 1",
+        )
+        .bind(reference)
+        .bind(reference)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        row.as_ref().map(row_to_gitlab_account).transpose()
+    }
+
+    async fn remove_gitlab_account(
+        &self,
+        reference: &str,
+    ) -> Result<Option<GitLabAccount>, PortError> {
+        let Some(account) = self.get_gitlab_account(reference).await? else {
+            return Ok(None);
+        };
+        sqlx::query("DELETE FROM gitlab_accounts WHERE id = ?")
+            .bind(&account.id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(Some(account))
     }
 }
 

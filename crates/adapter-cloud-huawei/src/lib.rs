@@ -5,12 +5,13 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use cloud_common::{
     base64_encode, hmac_sha1, hmac_sha256, http_client, percent_encode, sha256_hex,
 };
 use domain::{
-    CloudCostItem, CloudCostSummary, CloudInstance, CloudInstanceMetrics, CloudResource,
+    CloudBalance, CloudBalanceItem, CloudCostItem, CloudCostPoint, CloudCostSummary,
+    CloudInstance, CloudInstanceMetrics, CloudRenewalItem, CloudResource,
 };
 use ports::{CloudCredentials, CloudProvider, PortError};
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 const DEFAULT_REGIONS: [&str; 4] = ["cn-north-4", "cn-east-3", "cn-south-1", "cn-southwest-2"];
 const PAGE_SIZE: u64 = 100;
 const MAX_PAGES: u64 = 100;
+const BSS_HOST: &str = "bss.myhuaweicloud.com";
 
 pub struct HuaweiCloud {
     client: reqwest::Client,
@@ -310,6 +312,276 @@ pub fn parse_cost_response(json: &Value) -> Result<(Vec<CloudCostItem>, f64, u64
 
 pub fn ecs_servers_detail_path(project_id: &str) -> String {
     format!("/v1/{project_id}/cloudservers/detail")
+}
+
+/// BSS (global billing) request helper. Signing mirrors `huawei_get` without
+/// appending a trailing slash to the canonical URI.
+async fn bss_request(
+    client: &reqwest::Client,
+    method: &str,
+    path: &str,
+    query_params: &[(&str, String)],
+    body: Option<&str>,
+    creds: &CloudCredentials,
+) -> Result<Value, PortError> {
+    let date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let query = canonical_query(query_params);
+    let canonical_uri = encode_path(path);
+    let payload = body.unwrap_or("");
+    let authorization = sign_sdk(
+        &creds.access_key_id,
+        &creds.secret_access_key,
+        method,
+        BSS_HOST,
+        &canonical_uri,
+        &query,
+        payload,
+        &date,
+    );
+    let url = if query.is_empty() {
+        format!("https://{BSS_HOST}{canonical_uri}")
+    } else {
+        format!("https://{BSS_HOST}{canonical_uri}?{query}")
+    };
+    let mut req = if method == "POST" {
+        client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(payload.to_string())
+    } else {
+        client.get(&url)
+    };
+    req = req
+        .header("X-Sdk-Date", &date)
+        .header("Authorization", &authorization);
+    let response = req
+        .send()
+        .await
+        .map_err(|e| PortError::Cloud(format!("huawei request failed ({method} {url}): {e}")))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| PortError::Cloud(format!("huawei read body failed ({method} {url}): {e}")))?;
+    let json: Value = serde_json::from_str(&text).map_err(|e| {
+        PortError::Cloud(format!(
+            "huawei invalid JSON (HTTP {status}, {method} {url}): {e}; body={}",
+            truncate(&text, 300)
+        ))
+    })?;
+    if !status.is_success() {
+        let code = json["error_code"]
+            .as_str()
+            .or_else(|| json.pointer("/error/code").and_then(|v| v.as_str()))
+            .unwrap_or("Error");
+        let message = json["error_msg"]
+            .as_str()
+            .or_else(|| json.pointer("/error/message").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        return Err(PortError::Cloud(format!(
+            "huawei HTTP {status}: {code}: {message} ({method} {url})"
+        )));
+    }
+    if json.get("error_code").and_then(Value::as_str).is_some()
+        || json.get("error").is_some()
+    {
+        let code = json["error_code"]
+            .as_str()
+            .or_else(|| json.pointer("/error/code").and_then(|v| v.as_str()))
+            .unwrap_or("Error");
+        let message = json["error_msg"]
+            .as_str()
+            .or_else(|| json.pointer("/error/message").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        return Err(PortError::Cloud(format!(
+            "huawei API error {code}: {message} ({method} {url})"
+        )));
+    }
+    Ok(json)
+}
+
+async fn bss_post(
+    client: &reqwest::Client,
+    path: &str,
+    body: &Value,
+    creds: &CloudCredentials,
+) -> Result<Value, PortError> {
+    let payload = serde_json::to_string(body)
+        .map_err(|e| PortError::Cloud(format!("serialize huawei request: {e}")))?;
+    bss_request(client, "POST", path, &[], Some(&payload), creds).await
+}
+
+fn balance_label(account_type: &str) -> &'static str {
+    match account_type {
+        "1" => "余额",
+        "2" => "信用额度",
+        "5" => "奖励金/代金券",
+        "7" => "保证金",
+        _ => "其他",
+    }
+}
+
+pub fn parse_balance_response(json: &Value) -> CloudBalance {
+    let items = json["account_balances"]
+        .as_array()
+        .or_else(|| json["accountBalances"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut balance = CloudBalance::default();
+    balance.currency = json["currency"]
+        .as_str()
+        .or_else(|| items.first().and_then(|i| i["currency"].as_str()))
+        .unwrap_or("CNY")
+        .to_string();
+    balance.debt = num_value(&json["debt_amount"])
+        .or_else(|| num_value(&json["debtAmount"]))
+        .unwrap_or(0.0);
+    for item in &items {
+        let raw_type = match &item["account_type"] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => item["accountType"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| item["accountType"].as_i64().map(|n| n.to_string()))
+                .unwrap_or_default(),
+        };
+        let amount = num_value(&item["amount"]).unwrap_or(0.0);
+        match raw_type.as_str() {
+            "1" => balance.cash += amount,
+            "2" => balance.credit += amount,
+            "5" => balance.voucher += amount,
+            "7" => balance.deposit += amount,
+            _ => {}
+        }
+        balance.breakdown.push(CloudBalanceItem {
+            account_type: raw_type.clone(),
+            label: balance_label(&raw_type).to_string(),
+            amount: round2(amount),
+        });
+    }
+    balance.cash = round2(balance.cash);
+    balance.credit = round2(balance.credit);
+    balance.voucher = round2(balance.voucher);
+    balance.deposit = round2(balance.deposit);
+    balance.debt = round2(balance.debt);
+    balance
+}
+
+pub fn expire_policy_label(policy: Option<i64>) -> String {
+    match policy {
+        Some(0) => "宽限期".to_string(),
+        Some(1) => "到期转按需".to_string(),
+        Some(2) => "到期自动删除".to_string(),
+        Some(3) => "自动续费".to_string(),
+        Some(4) => "到期冻结".to_string(),
+        Some(5) => "保留期后删除".to_string(),
+        _ => "未知策略".to_string(),
+    }
+}
+
+fn int_field(value: &Value, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(v) = value.get(*key) {
+            if let Some(n) = v.as_i64() {
+                return Some(n);
+            }
+            if let Some(s) = v.as_str().and_then(|s| s.parse::<i64>().ok()) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn str_field_any<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+}
+
+pub fn parse_renewal_response(json: &Value) -> Vec<CloudRenewalItem> {
+    let items = json["data"]
+        .as_array()
+        .or_else(|| json["resources"].as_array())
+        .or_else(|| json["resources"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out: Vec<CloudRenewalItem> = items
+        .iter()
+        .filter_map(|item| {
+            let resource_id = str_field_any(item, &["resource_id", "resourceId"])?.to_string();
+            let expire_time = str_field_any(item, &["expire_time", "expireTime"])?.to_string();
+            let policy = int_field(item, &["expire_policy", "expirePolicy"]);
+            let expire_policy_label = expire_policy_label(policy);
+            let is_main = int_field(item, &["is_main_resource", "isMainResource"])
+                .map(|v| v == 1)
+                .unwrap_or(true);
+            let name = str_field_any(item, &["resource_name", "resourceName"])
+                .unwrap_or(&resource_id)
+                .to_string();
+            Some(CloudRenewalItem {
+                resource_id,
+                name,
+                service_type: str_field_any(item, &["service_type_name", "serviceTypeName"])
+                    .unwrap_or("-")
+                    .to_string(),
+                resource_type: str_field_any(item, &["resource_type_name", "resourceTypeName"])
+                    .unwrap_or("-")
+                    .to_string(),
+                spec: str_field_any(item, &["product_spec_desc", "productSpecDesc"])
+                    .map(str::to_string),
+                region: str_field_any(item, &["region_code", "regionCode"])
+                    .map(str::to_string),
+                expire_time,
+                days_left: 0,
+                auto_renew: policy == Some(3),
+                expire_policy_label,
+                expire_policy: policy,
+                is_main,
+                price: None,
+                quote_error: None,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.expire_time.cmp(&b.expire_time));
+    out
+}
+
+pub fn parse_cost_points_response(json: &Value) -> Vec<CloudCostPoint> {
+    let mut out = Vec::new();
+    let entries = json["cost_data"]
+        .as_array()
+        .or_else(|| json["costData"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    for entry in &entries {
+        let dimension = entry["dimensions"]
+            .as_array()
+            .and_then(|dims| dims.first())
+            .and_then(|d| str_field_any(d, &["value", "dimension_value", "dimensionValue"]))
+            .unwrap_or("unknown")
+            .to_string();
+        let costs = entry["costs"].as_array().cloned().unwrap_or_default();
+        for cost in &costs {
+            let date = str_field_any(cost, &["time_dimension_value", "timeDimensionValue"])
+                .unwrap_or("")
+                .to_string();
+            if date.is_empty() {
+                continue;
+            }
+            let amount = num_value(&cost["amount"])
+                .or_else(|| num_value(&cost["official_amount"]))
+                .or_else(|| num_value(&cost["officialAmount"]))
+                .unwrap_or(0.0);
+            out.push(CloudCostPoint {
+                date,
+                dimension: dimension.clone(),
+                amount: round2(amount),
+            });
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1530,6 +1802,204 @@ impl CloudProvider for HuaweiCloud {
             fetched_at: Utc::now(),
         })
     }
+
+    async fn get_account_balance(
+        &self,
+        creds: &CloudCredentials,
+    ) -> Result<CloudBalance, PortError> {
+        let json = bss_request(
+            &self.client,
+            "GET",
+            "/v2/accounts/customer-accounts/balances",
+            &[],
+            None,
+            creds,
+        )
+        .await?;
+        Ok(parse_balance_response(&json))
+    }
+
+    async fn list_renewal_resources(
+        &self,
+        creds: &CloudCredentials,
+        begin: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<CloudRenewalItem>, PortError> {
+        let mut out: Vec<CloudRenewalItem> = Vec::new();
+        let mut offset = 0u64;
+        for _page in 0..10 {
+            let body = json!({
+                "status_list": [2, 5],
+                "expire_time_begin": begin.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                "expire_time_end": end.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                "offset": offset,
+                "limit": 200,
+                "only_main_resource": 0
+            });
+            let json = match bss_post(
+                &self.client,
+                "/v2/orders/subscriptions/resources/query",
+                &body,
+                creds,
+            )
+            .await
+            {
+                Ok(json) => json,
+                Err(first) => match bss_post(
+                    &self.client,
+                    "/v2/orders/suscriptions/resources/query",
+                    &body,
+                    creds,
+                )
+                .await
+                {
+                    Ok(json) => json,
+                    Err(_) => return Err(first),
+                },
+            };
+            let raw_len = json["data"]
+                .as_array()
+                .or_else(|| json["resources"].as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            out.extend(parse_renewal_response(&json));
+            let total = json["total_count"]
+                .as_u64()
+                .or_else(|| json["totalCount"].as_u64())
+                .unwrap_or(raw_len as u64);
+            offset += raw_len as u64;
+            if raw_len == 0 || offset >= total || raw_len < 200 {
+                break;
+            }
+        }
+        out.sort_by(|a, b| a.expire_time.cmp(&b.expire_time));
+        Ok(out)
+    }
+
+    async fn get_renewal_prices(
+        &self,
+        creds: &CloudCredentials,
+        resource_ids: &[String],
+    ) -> Result<BTreeMap<String, f64>, PortError> {
+        let mut prices = BTreeMap::new();
+        for chunk in resource_ids.chunks(10) {
+            let body = json!({
+                "resource_ids": chunk,
+                "period_type": 2,
+                "period_num": 1,
+                "include_relative_resources": false
+            });
+            let json = bss_post(
+                &self.client,
+                "/v2/bills/ratings/period-resources/renew-rate",
+                &body,
+                creds,
+            )
+            .await?;
+            if let Some(results) = json["renew_inquiry_results"].as_array() {
+                for item in results {
+                    if let (Some(id), Some(amount)) = (
+                        str_field_any(item, &["resource_id", "resourceId"]),
+                        num_value(&item["amount"]),
+                    ) {
+                        prices.insert(id.to_string(), round2(amount));
+                    }
+                }
+            }
+        }
+        Ok(prices)
+    }
+
+    async fn get_cost_points(
+        &self,
+        creds: &CloudCredentials,
+        begin: &str,
+        end: &str,
+        time_measure_id: u32,
+        dimension_key: &str,
+    ) -> Result<Vec<CloudCostPoint>, PortError> {
+        fetch_cost_points(
+            &self.client,
+            creds,
+            begin,
+            end,
+            time_measure_id,
+            dimension_key,
+            None,
+        )
+        .await
+    }
+
+    async fn get_cost_points_filtered(
+        &self,
+        creds: &CloudCredentials,
+        begin: &str,
+        end: &str,
+        time_measure_id: u32,
+        dimension_key: &str,
+        filter_key: &str,
+        filter_values: &[String],
+    ) -> Result<Vec<CloudCostPoint>, PortError> {
+        fetch_cost_points(
+            &self.client,
+            creds,
+            begin,
+            end,
+            time_measure_id,
+            dimension_key,
+            Some((filter_key, filter_values)),
+        )
+        .await
+    }
+}
+
+async fn fetch_cost_points(
+    client: &reqwest::Client,
+    creds: &CloudCredentials,
+    begin: &str,
+    end: &str,
+    time_measure_id: u32,
+    dimension_key: &str,
+    filter: Option<(&str, &[String])>,
+) -> Result<Vec<CloudCostPoint>, PortError> {
+    let mut points = Vec::new();
+    let mut offset = 0u64;
+    for _page in 0..5 {
+        let mut body = json!({
+            "amount_type": "PAYMENT_AMOUNT",
+            "cost_type": "ORIGINAL_COST",
+            "time_condition": {
+                "begin_time": begin,
+                "end_time": end,
+                "time_measure_id": time_measure_id
+            },
+            "groupby": [{"type": "dimension", "key": dimension_key}],
+            "offset": offset,
+            "limit": 1000
+        });
+        if let Some((key, values)) = filter {
+            body["filters"] = json!([{
+                "operator": 0,
+                "filter_factor": {"key": key, "value": values}
+            }]);
+        }
+        let json = bss_post(client, "/v4/costs/cost-analysed-bills/query", &body, creds).await?;
+        let page_len = json["cost_data"]
+            .as_array()
+            .or_else(|| json["costData"].as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        points.extend(parse_cost_points_response(&json));
+        let total = json["total_count"]
+            .as_u64()
+            .or_else(|| json["totalCount"].as_u64())
+            .unwrap_or(page_len as u64);
+        offset += page_len as u64;
+        if page_len == 0 || offset >= total || page_len < 1000 {
+            break;
+        }
+    }
+    Ok(points)
 }
 
 #[cfg(test)]

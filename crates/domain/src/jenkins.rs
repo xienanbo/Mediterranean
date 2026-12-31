@@ -21,6 +21,8 @@ pub struct JenkinsJob {
     pub name: String,
     /// Full job path for folder jobs (`folder/job`), otherwise equals `name`.
     pub full_name: String,
+    /// Jenkins Dashboard view/group name the job belongs to (empty when none).
+    pub group: String,
     pub url: String,
     pub color: Option<String>,
     /// Service prefix parsed from the job name (`gateway`).

@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { toErrorMessage } from "./api/errors";
+import {
+  listRegistryConfigs,
+  listRegistryInstances,
+  listRegistryServices,
+  listRegistrySources,
+} from "./api/registry";
+import { useDataChanged, useResourceChanged } from "./hooks/useDataChanged";
 import { useMessageNotifier } from "./MessageCenter";
 import { displayNamespace } from "./lib/format";
+import { triggerTask } from "./lib/scheduler";
+import { notifyResourcesChanged } from "./lib/resourceEvents";
 import { btnCls, btnGhostCls, inputCls } from "./lib/ui";
 import CodeBlock from "./CodeBlock";
-import {
-  ContextMenu,
-  Modal,
-  SidebarPanel,
-  contextMenuPosition,
-  useResizableSidebar,
-} from "./Sidebar";
-import { RegistrySourceForm } from "./registry/RegistrySourceForm";
 import {
   configKey,
   formatBytes,
@@ -26,50 +27,61 @@ import type {
   ServiceSummary,
 } from "./registry/model";
 
-export default function RegistryView() {
+interface RegistryViewProps {
+  sourceId: string | null;
+  page: "services" | "configs";
+}
+
+export default function RegistryView({
+  sourceId,
+  page,
+}: RegistryViewProps) {
   const [sources, setSources] = useState<RegistrySource[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [services, setServices] = useState<ServiceSummary[]>([]);
   const [instances, setInstances] = useState<ServiceInstance[]>([]);
   const [configs, setConfigs] = useState<RegistryConfig[]>([]);
   const [busy, setBusy] = useState(false);
   const notify = useMessageNotifier();
-  const reportError = (title: string, err: unknown) => {
-    const text = String(err);
-    notify({
-      level: "error",
-      title,
-      summary: text.slice(0, 90),
-      content: text,
-      page: "注册配置中心",
-      pageId: "registry",
-    });
-  };
+  const reportError = useCallback(
+    (title: string, err: unknown) => {
+      const text = toErrorMessage(err);
+      notify({
+        level: "error",
+        title,
+        summary: text.slice(0, 90),
+        content: text,
+        page: "注册配置中心",
+        pageId: "registry",
+      });
+    },
+    [notify],
+  );
   const [namespaceFilter, setNamespaceFilter] = useState("");
   const [selectedServiceKey, setSelectedServiceKey] = useState<string | null>(null);
-  const [tab, setTab] = useState<"services" | "configs">("services");
   const [selectedConfigKey, setSelectedConfigKey] = useState<string | null>(null);
   const [configSearch, setConfigSearch] = useState("");
+  const selectedSource = sources.find((s) => s.id === sourceId) ?? null;
 
-  const [showAdd, setShowAdd] = useState(false);
-  const [editingSource, setEditingSource] = useState<RegistrySource | null>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    source: RegistrySource;
-    x: number;
-    y: number;
-  } | null>(null);
+  const loadSources = useCallback(async () => {
+    try {
+      const list = await listRegistrySources();
+      setSources(list);
+    } catch (err) {
+      reportError("注册配置中心加载失败", err);
+    }
+  }, [reportError]);
 
-  const sidebar = useResizableSidebar("mediterranean.layout.registryWidth", 288);
-  const selectedSource = sources.find((s) => s.id === selectedId) ?? null;
-
-  const loadData = useCallback(async (sourceId: string | null) => {
+  const loadData = useCallback(async (id: string | null) => {
+    if (!id) {
+      setServices([]);
+      setInstances([]);
+      setConfigs([]);
+      return;
+    }
     const [svc, inst, cfg] = await Promise.all([
-      invoke<ServiceSummary[]>("list_registry_services", { sourceRef: sourceId }),
-      invoke<ServiceInstance[]>("list_registry_instances", { sourceRef: sourceId }),
-      invoke<RegistryConfig[]>("list_registry_configs", {
-        sourceRef: sourceId,
-        namespace: null,
-      }),
+      listRegistryServices(id),
+      listRegistryInstances(id),
+      listRegistryConfigs(id, null),
     ]);
     setServices(svc);
     setInstances(inst);
@@ -81,109 +93,37 @@ export default function RegistryView() {
   }, []);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const list = await invoke<RegistrySource[]>("list_registry_sources");
-        setSources(list);
-        const first = list.length > 0 ? list[0].id : null;
-        setSelectedId(first);
-        await loadData(first);
-      } catch (err) {
-        reportError("注册配置中心加载失败", err);
-      }
-    })();
-  }, [loadData, notify]);
+    void loadSources();
+  }, [loadSources]);
 
-  async function refreshSources() {
-    try {
-      const list = await invoke<RegistrySource[]>("list_registry_sources");
-      setSources(list);
-      const target =
-        selectedId && list.some((s) => s.id === selectedId)
-          ? selectedId
-          : list.length > 0
-            ? list[0].id
-            : null;
-      if (target !== selectedId) setNamespaceFilter("");
-      setSelectedId(target);
-      await loadData(target);
-    } catch (err) {
-      reportError("刷新注册中心失败", err);
-    }
-  }
-
-  async function selectSource(id: string | null) {
-    setSelectedId(id);
+  useEffect(() => {
     setNamespaceFilter("");
-    try {
-      await loadData(id);
-    } catch (err) {
-      reportError("加载注册中心数据失败", err);
-    }
-  }
-
-  async function testSource(source: RegistrySource) {
-    setContextMenu(null);
-    setBusy(true);
-    try {
-      const message = await invoke<string>("test_registry_source", {
-        sourceRef: source.id,
-      });
-      notify({
-        level: "success",
-        title: "注册中心连接测试通过",
-        summary: `「${source.name}」${message}`,
-        content: `「${source.name}」（${source.server_url}）：${message}`,
-        page: "注册配置中心",
-        pageId: "registry",
-      });
-    } catch (err) {
-      const text = String(err);
-      notify({
-        level: "error",
-        title: `「${source.name}」连接测试失败`,
-        summary: text.slice(0, 90),
-        content: text,
-        page: "注册配置中心",
-        pageId: "registry",
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeSource(source: RegistrySource) {
-    if (
-      !confirm(`确定删除注册中心「${source.name}」？其凭据与已同步的服务实例会一并删除。`)
-    ) {
+    setSelectedServiceKey(null);
+    setSelectedConfigKey(null);
+    if (!sourceId) {
+      setServices([]);
+      setInstances([]);
+      setConfigs([]);
       return;
     }
-    setContextMenu(null);
-    setBusy(true);
-    try {
-      await invoke("remove_registry_source", { sourceRef: source.id });
-      if (editingSource?.id === source.id) setEditingSource(null);
-      const list = await invoke<RegistrySource[]>("list_registry_sources");
-      setSources(list);
-      if (selectedId === source.id) {
-        const next = list.length > 0 ? list[0].id : null;
-        setSelectedId(next);
-        setNamespaceFilter("");
-        await loadData(next);
-      }
-      notify({
-        level: "success",
-        title: "注册中心已删除",
-        summary: `已移除「${source.name}」及其同步数据`,
-        page: "注册配置中心",
-        pageId: "registry",
+    loadData(sourceId).catch((err) => reportError("加载注册中心数据失败", err));
+  }, [sourceId, loadData, reportError]);
+
+  // Reload cached rows when the backend registry.sync task finishes or local
+  // resource CRUD changes.
+  useDataChanged(["registry"], () => {
+    if (sourceId) {
+      void loadData(sourceId).catch(() => {
+        /* best effort cache reload */
       });
-    } catch (err) {
-      reportError("删除注册中心失败", err);
-    } finally {
-      setBusy(false);
     }
-  }
+  });
+  useResourceChanged(() => {
+    void loadSources();
+    if (sourceId) {
+      void loadData(sourceId).catch(() => {});
+    }
+  });
 
   async function syncSelected() {
     if (!selectedSource) {
@@ -200,8 +140,8 @@ export default function RegistryView() {
     }
     setBusy(true);
     try {
-      const results = await invoke<RegistrySyncResult[]>("sync_registry", {
-        sourceRef: selectedSource.id,
+      const results = await triggerTask<RegistrySyncResult[]>("registry.sync", {
+        sourceId: selectedSource.id,
       });
       const result = results[0];
       if (result) {
@@ -219,6 +159,7 @@ export default function RegistryView() {
         });
       }
       await loadData(selectedSource.id);
+      notifyResourcesChanged();
     } catch (err) {
       reportError("注册配置同步失败", err);
     } finally {
@@ -274,86 +215,11 @@ export default function RegistryView() {
     null;
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <SidebarPanel
-        title="Nacos 连接"
-        width={sidebar.width}
-        onResizeStart={sidebar.startResize}
-        resizerTitle="拖动调整左侧注册中心栏宽度"
-        actions={
-          <>
-            <button
-              onClick={refreshSources}
-              className="rounded border border-ink-600 px-2 py-1 text-xs text-slate-300 hover:bg-ink-800"
-              title="重新加载注册中心与服务列表"
-            >
-              刷新
-            </button>
-            <button
-              onClick={() => {
-                setEditingSource(null);
-                setShowAdd(true);
-              }}
-              className="rounded bg-sky-600 px-2 py-1 text-xs text-white hover:bg-sky-500"
-            >
-              + 添加
-            </button>
-          </>
-        }
-      >
-        {sources.length === 0 && !showAdd && (
-          <div className="px-2 py-6 text-center text-slate-500">
-            还没有注册中心，点击「+ 添加」录入 Nacos 地址。
-          </div>
-        )}
-
-        <ul className="space-y-1.5">
-          {sources.map((source) => {
-            const active = source.id === selectedId;
-            return (
-              <li
-                key={source.id}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setContextMenu({
-                    source,
-                    ...contextMenuPosition(event, 140),
-                  });
-                }}
-                title="右键编辑/测试连接/删除"
-                className={`rounded border p-2.5 ${
-                  active
-                    ? "border-sky-500 bg-ink-800"
-                    : "border-ink-700 bg-ink-900 hover:border-ink-600 hover:bg-ink-800/60"
-                }`}
-              >
-                <button className="w-full text-left" onClick={() => selectSource(source.id)}>
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-200">{source.name}</span>
-                    <span className="rounded bg-ink-700 px-1.5 py-0.5 text-[10px] text-violet-300">
-                      {source.provider}
-                    </span>
-                  </div>
-                  <div className="mt-1 truncate text-slate-500">{source.server_url}</div>
-                  <div className="mt-0.5 text-slate-500">
-                    {source.username ? `账号：${source.username}` : "无鉴权"}
-                  </div>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </SidebarPanel>
-
+    <div className="flex min-h-0 min-w-0 flex-1">
       <main className="flex min-w-0 flex-1 flex-col overflow-y-auto p-4 text-xs">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-base font-medium text-slate-200">注册配置中心</div>
-            <div className="mt-0.5 text-slate-500">
-              {selectedSource
-                ? `当前：${selectedSource.name}（${selectedSource.server_url}）`
-                : "未选择注册中心"}
-            </div>
+          <div className="truncate text-sm font-medium text-slate-200">
+            {selectedSource ? `Nacos（${selectedSource.name}）` : "Nacos"}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -380,7 +246,9 @@ export default function RegistryView() {
               {busy ? "同步中…" : "同步服务 / 实例 / 配置"}
             </button>
             <button
-              onClick={() => loadData(selectedId).catch((e) => reportError("刷新列表失败", e))}
+              onClick={() =>
+                loadData(sourceId).catch((e) => reportError("刷新列表失败", e))
+              }
               className={btnGhostCls}
             >
               刷新列表
@@ -388,30 +256,7 @@ export default function RegistryView() {
           </div>
         </div>
 
-        <div className="mb-3 flex items-center gap-1 border-b border-ink-700">
-          <button
-            onClick={() => setTab("services")}
-            className={`-mb-px border-b-2 px-3 py-1.5 text-xs ${
-              tab === "services"
-                ? "border-sky-500 text-sky-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            服务与实例（{visibleServices.length} 服务 / {visibleInstances.length} 实例）
-          </button>
-          <button
-            onClick={() => setTab("configs")}
-            className={`-mb-px border-b-2 px-3 py-1.5 text-xs ${
-              tab === "configs"
-                ? "border-sky-500 text-sky-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            配置管理（{visibleConfigs.length}）
-          </button>
-        </div>
-
-        {tab === "services" ? (
+        {page === "services" ? (
           <div className="flex items-start gap-3">
             <div className="w-60 shrink-0 overflow-hidden rounded border border-ink-700 bg-ink-900">
               <div className="flex items-center justify-between border-b border-ink-700 bg-ink-950 px-2.5 py-2 text-[11px]">
@@ -692,83 +537,6 @@ export default function RegistryView() {
         )}
       </main>
 
-      {showAdd && (
-        <Modal title="添加注册中心（Nacos）" onClose={() => setShowAdd(false)}>
-          <RegistrySourceForm
-            mode="add"
-            onSaved={async (source) => {
-              setShowAdd(false);
-              notify({
-                level: "success",
-                title: "已添加注册中心",
-                summary: `「${source.name}」（${source.provider}）`,
-                page: "注册配置中心",
-                pageId: "registry",
-              });
-              const list = await invoke<RegistrySource[]>("list_registry_sources");
-              setSources(list);
-              setSelectedId(source.id);
-              setNamespaceFilter("");
-              await loadData(source.id);
-            }}
-            onCancel={() => setShowAdd(false)}
-          />
-        </Modal>
-      )}
-      {editingSource && (
-        <Modal
-          title={`编辑注册中心：${editingSource.name}`}
-          onClose={() => setEditingSource(null)}
-        >
-          <RegistrySourceForm
-            key={editingSource.id}
-            mode="edit"
-            source={editingSource}
-            onSaved={async (updated) => {
-              setEditingSource(null);
-              notify({
-                level: "success",
-                title: "已更新注册中心",
-                summary: `「${updated.name}」（${updated.provider}）`,
-                page: "注册配置中心",
-                pageId: "registry",
-              });
-              const list = await invoke<RegistrySource[]>("list_registry_sources");
-              setSources(list);
-              setSelectedId(updated.id);
-              await loadData(updated.id);
-            }}
-            onCancel={() => setEditingSource(null)}
-          />
-        </Modal>
-      )}
-
-      {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          onClose={() => setContextMenu(null)}
-          items={[
-            {
-              label: "编辑注册中心",
-              onClick: () => {
-                setShowAdd(false);
-                setEditingSource(contextMenu.source);
-              },
-            },
-            {
-              label: "测试连接",
-              onClick: () => testSource(contextMenu.source),
-            },
-            {
-              label: "移除注册中心",
-              danger: true,
-              separatorBefore: true,
-              onClick: () => removeSource(contextMenu.source),
-            },
-          ]}
-        />
-      )}
     </div>
   );
 }

@@ -18,6 +18,8 @@ pub enum PortError {
     Notify(String),
     #[error("git error: {0}")]
     Git(String),
+    #[error("gitlab error: {0}")]
+    GitLab(String),
     #[error("jenkins error: {0}")]
     Jenkins(String),
     #[error("io error: {0}")]
